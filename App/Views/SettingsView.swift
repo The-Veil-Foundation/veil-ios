@@ -30,8 +30,7 @@ struct SettingsView: View {
                         settingsRow(
                             title: loc("Connection"),
                             subtitle: connectionSubtitle,
-                            icon: "bolt.shield.fill",
-                            tint: .blue
+                            icon: "bolt.shield"
                         )
                     }
                     NavigationLink {
@@ -40,8 +39,7 @@ struct SettingsView: View {
                         settingsRow(
                             title: loc("Tunnel network"),
                             subtitle: "MTU \(store.settings.tunnelMTU) · \(loc(store.settings.tunTcpStack.title))",
-                            icon: "network",
-                            tint: .indigo
+                            icon: "network"
                         )
                     }
                 }
@@ -53,8 +51,7 @@ struct SettingsView: View {
                         settingsRow(
                             title: loc("Appearance"),
                             subtitle: "\(loc(store.settings.appearance.title)) · \(store.settings.language.displayName)",
-                            icon: "paintbrush.fill",
-                            tint: .purple
+                            icon: "paintbrush"
                         )
                     }
                     NavigationLink {
@@ -65,8 +62,7 @@ struct SettingsView: View {
                             subtitle: store.settings.autoUpdateSubscriptions
                                 ? "\(loc("Every")) \(store.settings.autoUpdateIntervalHours) \(loc("h"))"
                                 : loc("Manual"),
-                            icon: "arrow.triangle.2.circlepath",
-                            tint: .green
+                            icon: "arrow.triangle.2.circlepath"
                         )
                     }
                     NavigationLink {
@@ -76,8 +72,7 @@ struct SettingsView: View {
                         settingsRow(
                             title: loc("Spoofer & HWID"),
                             subtitle: loc(store.settings.spooferPreset.title),
-                            icon: "person.badge.key.fill",
-                            tint: .orange
+                            icon: "person.badge.key"
                         )
                     }
                 }
@@ -89,8 +84,7 @@ struct SettingsView: View {
                         settingsRow(
                             title: loc("Diagnostics & logs"),
                             subtitle: loc("Speedtest, AI check, routing, logs"),
-                            icon: "stethoscope",
-                            tint: .teal
+                            icon: "stethoscope"
                         )
                     }
                     NavigationLink {
@@ -99,8 +93,7 @@ struct SettingsView: View {
                         settingsRow(
                             title: loc("About"),
                             subtitle: "v\(AppVersion.current) · Veil Core \(tunnel.coreVersion)",
-                            icon: "info.circle.fill",
-                            tint: .gray
+                            icon: "info.circle"
                         )
                     }
                 }
@@ -124,16 +117,12 @@ struct SettingsView: View {
         return parts.isEmpty ? loc("Startup, On-Demand, profile") : parts.joined(separator: " · ")
     }
 
-    private func settingsRow(title: String, subtitle: String, icon: String, tint: Color) -> some View {
+    private func settingsRow(title: String, subtitle: String, icon: String) -> some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(tint.gradient)
-                    .frame(width: 30, height: 30)
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, alignment: .center)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.body)
