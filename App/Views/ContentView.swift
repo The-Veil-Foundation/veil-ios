@@ -12,6 +12,7 @@ struct ContentView: View {
     @Environment(Loc.self) private var loc
 
     @State private var showAddSheet = false
+    @State private var showSources = false
     @State private var showLog = false
     @State private var isRefreshing = false
     @State private var searchText = ""
@@ -105,6 +106,7 @@ struct ContentView: View {
             .refreshable { await SubscriptionService.refreshAll(store) }
             .toolbar { toolbarContent }
             .sheet(isPresented: $showAddSheet) { AddView() }
+            .sheet(isPresented: $showSources) { SourcesView(isSheet: true) }
             .sheet(isPresented: $showLog) { LogView() }
             .sheet(item: $qrServer) { QRDisplayView(server: $0) }
             .sheet(item: $annotating) { NodeAnnotationView(server: $0) }
@@ -144,6 +146,12 @@ struct ContentView: View {
                     .fontWeight(.semibold)
             } else {
                 Menu {
+                    Button {
+                        showSources = true
+                    } label: {
+                        Label(loc("Sources"), systemImage: "square.stack.3d.up")
+                    }
+
                     Button {
                         Task { await refreshAll() }
                     } label: {

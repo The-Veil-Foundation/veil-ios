@@ -28,79 +28,145 @@ struct AddView: View {
         // PhotosPicker's label builder is @Sendable, so the localized title has
         // to be resolved here rather than inside the closure.
         let fromImageTitle = loc("From image…")
+        let isEmpty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return NavigationStack {
-            Form {
-                Section {
-                    TextEditor(text: $text)
-                        .font(.system(.footnote, design: .monospaced))
-                        .frame(minHeight: 120)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                } header: {
-                    Text(loc("Paste a link, subscription URL or config"))
-                } footer: {
-                    detectionFooter
-                }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Input card with monospaced placeholder + inline Paste / Clear button
+                    VStack(alignment: .leading, spacing: 8) {
+                        ZStack(alignment: .topLeading) {
+                            TextEditor(text: $text)
+                                .font(.system(.footnote, design: .monospaced))
+                                .scrollContentBackground(.hidden)
+                                .frame(minHeight: 112, maxHeight: 168)
+                                .padding(.horizontal, 10)
+                                .padding(.top, 8)
+                                .padding(.bottom, 38)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
 
-                if case .subscription = input {
-                    Section {
+                            if text.isEmpty {
+                                Text("https://…/sub\nvless://…")
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 15)
+                                    .padding(.top, 16)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            Group {
+                                if isEmpty {
+                                    // System PasteButton avoids the "Allow Paste?" alert
+                                    PasteButton(payloadType: String.self) { strings in
+                                        guard let pasted = strings.first else { return }
+                                        append(pasted)
+                                    }
+                                    .labelStyle(.titleAndIcon)
+                                    .buttonBorderShape(.capsule)
+                                    .controlSize(.small)
+                                } else {
+                                    Button {
+                                        text = ""
+                                        nameText = ""
+                                        errorMessage = nil
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 19))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(loc("Clear"))
+                                }
+                            }
+                            .padding(10)
+                        }
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        )
+
+                        detectionFooter
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                    }
+
+                    if case .subscription = input {
                         TextField(loc("Name (optional)"), text: $nameText)
                             .autocorrectionDisabled()
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Color(.secondarySystemGroupedBackground))
+                            )
                     }
-                }
 
-                Section {
-                    Button {
-                        showScanner = true
-                    } label: {
-                        Label(loc("Scan camera"), systemImage: "qrcode.viewfinder")
-                    }
-                    PhotosPicker(selection: $photoItem, matching: .images) {
-                        Label(fromImageTitle, systemImage: "photo")
-                    }
-                    Button {
-                        showFileImporter = true
-                    } label: {
-                        Label(loc("Import file…"), systemImage: "doc")
-                    }
-                    // A system paste button rather than reading
-                    // UIPasteboard ourselves: that would pop the "Allow Paste?"
-                    // alert on every tap, and a denied alert looks exactly like
-                    // a broken button.
-                    HStack {
-                        Label(loc("Paste from clipboard"), systemImage: "doc.on.clipboard")
-                        Spacer()
-                        PasteButton(payloadType: String.self) { strings in
-                            guard let pasted = strings.first else { return }
-                            append(pasted)
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonBorderShape(.capsule)
-                    }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
+                    if let errorMessage {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote)
                             .foregroundStyle(.red)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Color.red.opacity(0.12))
+                            )
                     }
+
+                    // Compact quick-import tiles at the bottom (Android-inspired, Liquid Glass styled)
+                    HStack(spacing: 10) {
+                        quickActionTile(title: loc("Scan camera"), systemImage: "qrcode.viewfinder") {
+                            showScanner = true
+                        }
+                        PhotosPicker(selection: $photoItem, matching: .images) {
+                            QuickActionTileLabel(title: fromImageTitle, systemImage: "photo")
+                        }
+                        .buttonStyle(.plain)
+                        quickActionTile(title: loc("Import file…"), systemImage: "doc") {
+                            showFileImporter = true
+                        }
+                    }
+
+                    Button {
+                        Task { await commit() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isLoading {
+                                ProgressView().tint(.white)
+                            }
+                            Text(addButtonTitle)
+                                .fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .disabled(input == .unrecognized || isLoading)
+                    .padding(.top, 2)
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 20)
             }
+            .background(
+                (store.settings.appearance == .dark || store.settings.appearance == .amoled)
+                    ? Color.black.ignoresSafeArea()
+                    : Color(.systemGroupedBackground).ignoresSafeArea()
+            )
             .navigationTitle(loc("Add"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(loc("Cancel")) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if isLoading {
-                        ProgressView()
-                    } else {
-                        Button(loc("Add")) { Task { await commit() } }
-                            .disabled(input == .unrecognized)
-                    }
                 }
             }
             .sheet(isPresented: $showScanner) {
@@ -123,6 +189,23 @@ struct AddView: View {
                 Task { await decode(item) }
             }
         }
+        .presentationDetents([.height(440), .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(28)
+    }
+
+    private var addButtonTitle: String {
+        switch input {
+        case .servers(let servers, _) where servers.count > 1: return "\(loc("Add")) (\(servers.count))"
+        default: return loc("Add")
+        }
+    }
+
+    private func quickActionTile(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            QuickActionTileLabel(title: title, systemImage: systemImage)
+        }
+        .buttonStyle(.plain)
     }
 
     /// Live feedback so the user can see the app understood the paste before
@@ -222,5 +305,34 @@ struct AddView: View {
         case .unrecognized:
             errorMessage = loc("Not a link or subscription URL")
         }
+    }
+}
+
+private struct QuickActionTileLabel: View {
+    let title: String
+    let systemImage: String
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.tint)
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 76)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        )
     }
 }
