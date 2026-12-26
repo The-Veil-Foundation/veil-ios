@@ -69,9 +69,13 @@ struct VeilApp: App {
         let raw = url.absoluteString
         let scheme = url.scheme?.lowercased() ?? ""
         if scheme == "veil" {
-            if url.host?.lowercased() == "connect" {
-                if let idStr = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                    .queryItems?.first(where: { $0.name == "id" })?.value,
+            let host = url.host?.lowercased() ?? ""
+            switch host {
+            case "connect":
+                let queryID = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "id" })?.value
+                let pathID = url.pathComponents.dropFirst().first
+                if let idStr = queryID ?? pathID,
                    let id = UUID(uuidString: idStr), store.canRun(id) {
                     store.select(id)
                     Task { await tunnel.connect(to: id, store: store) }
@@ -79,21 +83,47 @@ struct VeilApp: App {
                     Task { await tunnel.connect(to: id, store: store) }
                 }
                 return
-            }
-            if url.host?.lowercased() == "disconnect" {
+
+            case "disconnect":
                 tunnel.disconnect()
                 return
-            }
-            if url.host?.lowercased() == "toggle" {
+
+            case "toggle":
                 if tunnel.isConnected {
                     tunnel.disconnect()
                 } else if let id = store.selectedServerID, store.canRun(id) {
                     Task { await tunnel.connect(to: id, store: store) }
                 }
                 return
+
+            case "add", "import":
+                if let sub = AddInputClassifier.subscriptionFromDeepLink(raw) {
+                    pendingImportText = sub
+                    return
+                }
+                if let queryURL = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "url" || $0.name == "link" })?.value,
+                   !queryURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    pendingImportText = queryURL
+                    return
+                }
+                // Strip `veil://add/` or `veil://import/` prefix for wrapped share links or raw URLs.
+                let prefix = "veil://\(host)/"
+                if raw.prefix(prefix.count).lowercased() == prefix {
+                    let payload = String(raw.dropFirst(prefix.count))
+                    let decoded = payload.removingPercentEncoding ?? payload
+                    if !decoded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        pendingImportText = decoded
+                        return
+                    }
+                }
+                return
+
+            default:
+                return
             }
         }
-        // Any share link, subscription URL, or veil://add?url=... opens AddView pre-filled.
+        // Any direct share link (vless://, vmess://, trojan://, etc.) opens AddView pre-filled.
         pendingImportText = raw
     }
 
