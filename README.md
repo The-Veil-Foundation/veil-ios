@@ -1,5 +1,9 @@
 # Veil for iOS
 
+<p align="center">
+  <img src=".github/assets/banner.png" width="100%" alt="Veil for iOS">
+</p>
+
 iPhone and iPad client of [Veil](https://github.com/The-Veil-Foundation/veil-macos).
 It shares its model and core layer with the macOS app through the `macos`
 submodule, so parsers, config builder, subscriptions, routing and
