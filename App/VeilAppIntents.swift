@@ -2,29 +2,7 @@ import AppIntents
 import Foundation
 import NetworkExtension
 
-/// App Intents / Siri Shortcuts & Control Center actions for Veil iOS.
-struct ToggleVeilVPNIntent: AppIntent {
-    static let title: LocalizedStringResource = "Toggle Veil VPN"
-    static let description = IntentDescription("Connects or disconnects the Veil VPN tunnel.")
-    static let openAppWhenRun: Bool = false
-
-    func perform() async throws -> some IntentResult {
-        let managers = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
-        guard let manager = managers.first(where: {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?
-                .providerBundleIdentifier == AppGroup.tunnelBundleIdentifier
-        }) else {
-            return .result()
-        }
-        if manager.connection.status == .connected || manager.connection.status == .connecting {
-            manager.connection.stopVPNTunnel()
-        } else {
-            try? manager.connection.startVPNTunnel()
-        }
-        return .result()
-    }
-}
-
+/// App Intents / Siri Shortcuts for Veil iOS (`ToggleVeilVPNIntent` lives in `Shared/WidgetSnapshot.swift`).
 struct ConnectVeilVPNIntent: AppIntent {
     static let title: LocalizedStringResource = "Connect Veil VPN"
     static let description = IntentDescription("Starts the Veil VPN tunnel.")

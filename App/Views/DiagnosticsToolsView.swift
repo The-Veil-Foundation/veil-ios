@@ -1,51 +1,5 @@
 import SwiftUI
 
-/// Native iOS diagnostic tools powered directly by `veil-core` (`VeilCoreBridge`):
-/// Speedtest, AI Service Availability, Exit Country Detection, Core Routing Inspector,
-/// and Tunnel DNS Lookup.
-struct DiagnosticsToolsView: View {
-    @Environment(ServerStore.self) private var store
-    @Environment(TunnelController.self) private var tunnel
-    @Environment(Loc.self) private var loc
-
-    var body: some View {
-        Form {
-            Section(loc("Network tests")) {
-                NavigationLink {
-                    SpeedtestToolView()
-                } label: {
-                    Label(loc("Speedtest"), systemImage: "gauge.with.dots.needle.67percent")
-                }
-                NavigationLink {
-                    ServiceAvailabilityToolView()
-                } label: {
-                    Label(loc("AI services check"), systemImage: "sparkles")
-                }
-                NavigationLink {
-                    CountryDetectToolView()
-                } label: {
-                    Label(loc("Detect exit countries"), systemImage: "globe.europe.africa")
-                }
-            }
-
-            Section(loc("Core inspection")) {
-                NavigationLink {
-                    CoreRoutingInspectView()
-                } label: {
-                    Label(loc("Inspect core routing"), systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-                }
-                NavigationLink {
-                    TunnelDNSLookupView()
-                } label: {
-                    Label(loc("Tunnel DNS lookup"), systemImage: "magnifyingglass.circle")
-                }
-            }
-        }
-        .navigationTitle(loc("Diagnostics"))
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 // MARK: - Speedtest
 
 struct SpeedtestToolView: View {

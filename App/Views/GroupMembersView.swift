@@ -59,7 +59,6 @@ struct GroupMembersView: View {
     private func memberRow(_ member: ProxyConfig) -> some View {
         let isPicked = current.kind == .selector
             && (current.selectedID ?? current.memberIDs.first) == member.id
-        let observed = tunnel.observed(member.id)
         return Button {
             guard current.kind == .selector else { return }
             store.setSelectedMember(member.id, groupID: current.id)
@@ -72,19 +71,9 @@ struct GroupMembersView: View {
                     Text(store.annotation(for: member.id).nameOverride ?? member.name)
                         .foregroundStyle(VeilCoreProfileBuilder.supports(member) ? .primary : .secondary)
                         .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(member.proto.rawValue.uppercased())
-                        if !VeilCoreProfileBuilder.supports(member) {
-                            Text(loc("needs sing-box")).foregroundStyle(.orange)
-                        }
-                        if let observed {
-                            Text(observed.alive
-                                 ? "\(loc("Probe")): \(observed.delay) ms"
-                                 : "\(loc("Probe")): \(loc("timeout"))")
-                        }
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    Text(member.proto.rawValue.uppercased())
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 if pinger.isTesting(member.id) {

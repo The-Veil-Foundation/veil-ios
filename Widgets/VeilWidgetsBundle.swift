@@ -38,29 +38,6 @@ private enum WidgetTheme {
     }
 }
 
-// MARK: - Interactive Widget Toggle Intent
-
-struct WidgetToggleVPNIntent: AppIntent {
-    static let title: LocalizedStringResource = "Toggle Veil VPN"
-    static let openAppWhenRun: Bool = false
-
-    func perform() async throws -> some IntentResult {
-        let managers = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
-        if let manager = managers.first(where: {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?
-                .providerBundleIdentifier == AppGroup.tunnelBundleIdentifier
-        }) {
-            if manager.connection.status == .connected || manager.connection.status == .connecting {
-                manager.connection.stopVPNTunnel()
-            } else {
-                try? manager.connection.startVPNTunnel()
-            }
-        }
-        WidgetCenter.shared.reloadAllTimelines()
-        return .result()
-    }
-}
-
 // MARK: - Home & Lock Screen Widget
 
 struct VeilTimelineEntry: TimelineEntry {
@@ -209,7 +186,7 @@ struct VeilStatusWidgetView: View {
                         .padding(.bottom, 8)
                     }
 
-                    Button(intent: WidgetToggleVPNIntent()) {
+                    Button(intent: ToggleVeilVPNIntent()) {
                         HStack(spacing: 5) {
                             Image(systemName: snap.isConnected ? "power" : "bolt.fill")
                                 .font(.caption.weight(.bold))
@@ -275,7 +252,7 @@ struct VeilStatusWidgetView: View {
                 HStack(alignment: .top) {
                     shieldBadge(size: 38, iconSize: 18)
                     Spacer()
-                    Button(intent: WidgetToggleVPNIntent()) {
+                    Button(intent: ToggleVeilVPNIntent()) {
                         Image(systemName: snap.isConnected ? "power" : "bolt.fill")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(snap.isConnected ? accent : .white)

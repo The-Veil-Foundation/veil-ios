@@ -1,4 +1,9 @@
 import Foundation
+import AppIntents
+import NetworkExtension
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 #if canImport(ActivityKit)
 import ActivityKit
 #endif
@@ -48,3 +53,29 @@ struct VeilLiveActivityAttributes: ActivityAttributes {
     var sessionID: String
 }
 #endif
+
+/// Shared toggle intent used by both Siri Shortcuts (`Veil`) and interactive
+/// Home/Lock Screen widgets (`VeilWidgets`) — single source of truth.
+struct ToggleVeilVPNIntent: AppIntent {
+    static let title: LocalizedStringResource = "Toggle Veil VPN"
+    static let description = IntentDescription("Connects or disconnects the Veil VPN tunnel.")
+    static let openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        let managers = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
+        if let manager = managers.first(where: {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerBundleIdentifier == AppGroup.tunnelBundleIdentifier
+        }) {
+            if manager.connection.status == .connected || manager.connection.status == .connecting {
+                manager.connection.stopVPNTunnel()
+            } else {
+                try? manager.connection.startVPNTunnel()
+            }
+        }
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
+        return .result()
+    }
+}

@@ -531,12 +531,12 @@ struct ServerSectionView: View {
         return [main, end]
     }
 
-    /// The member a "fastest" group's probes put first.
+    /// The fastest measured member of a "fastest" group.
     private func favouredMember(_ group: ServerGroup?) -> String? {
         guard let group, group.kind == .urltest else { return nil }
-        let measured = store.members(of: group).compactMap { member -> (String, Int64)? in
-            guard let seen = tunnel.observed(member.id), seen.alive else { return nil }
-            return (store.annotation(for: member.id).nameOverride ?? member.name, seen.delay)
+        let measured = store.members(of: group).compactMap { member -> (String, Int)? in
+            guard let outer = pinger.latency(for: member.id), let ms = outer, ms > 0 else { return nil }
+            return (store.annotation(for: member.id).nameOverride ?? member.name, ms)
         }
         guard let best = measured.min(by: { $0.1 < $1.1 }) else { return nil }
         return "\(best.0) · \(best.1) ms"

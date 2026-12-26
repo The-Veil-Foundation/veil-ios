@@ -29,7 +29,6 @@ final class TunnelController {
     private(set) var logs: String = ""
     private(set) var connectedSince: Date?
     private(set) var isInstalled: Bool = false
-    private(set) var observation: [String: ObservedOutbound] = [:]
 
     let trafficStore = TrafficStatsStore(fileURL: AppGroup.trafficStatsURL)
 
@@ -314,7 +313,6 @@ final class TunnelController {
             isPaused = false
             uploadSpeedBps = 0
             downloadSpeedBps = 0
-            observation = [:]
             if let reason = readLastError(), wasActive {
                 state = .failed(reason)
             } else {
@@ -473,10 +471,6 @@ final class TunnelController {
             store.save()
             await connect(to: next.id, store: store)
         }
-    }
-
-    func observed(_ serverID: UUID) -> ObservedOutbound? {
-        observation[ProfileTags.server(serverID)]
     }
 
     // MARK: - Widget Snapshot Sync

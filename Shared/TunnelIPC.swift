@@ -41,12 +41,6 @@ struct TunnelRequest: Codable {
     }
 }
 
-struct ObservedOutbound: Codable, Equatable {
-    var tag: String
-    var alive: Bool
-    var delay: Int64
-}
-
 struct TunnelStatus: Codable {
     var running: Bool = false
     var paused: Bool = false
