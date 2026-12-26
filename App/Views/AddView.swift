@@ -135,6 +135,7 @@ struct AddView: View {
                         }
                     }
 
+                    let canSubmit = input != .unrecognized && !isLoading
                     Button {
                         Task { await commit() }
                     } label: {
@@ -143,14 +144,26 @@ struct AddView: View {
                                 ProgressView().tint(.white)
                             }
                             Text(addButtonTitle)
-                                .fontWeight(.semibold)
+                                .font(.body.weight(.semibold))
                         }
+                        .foregroundStyle(canSubmit ? Color.white : Color.secondary)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 46)
+                        .frame(height: 50)
+                        .background(
+                            Capsule()
+                                .fill(canSubmit ? Color.accentColor : Color(.secondarySystemGroupedBackground))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    canSubmit ? Color.clear : Color.primary.opacity(0.08),
+                                    lineWidth: 1
+                                )
+                        )
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .disabled(input == .unrecognized || isLoading)
+                    .buttonStyle(.plain)
+                    .disabled(!canSubmit)
+                    .animation(.easeOut(duration: 0.18), value: canSubmit)
                     .padding(.top, 2)
                 }
                 .padding(.horizontal, 16)
@@ -317,11 +330,12 @@ private struct QuickActionTileLabel: View {
             Image(systemName: systemImage)
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(.tint)
+                .frame(height: 24)
             Text(title)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.primary)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 76)
