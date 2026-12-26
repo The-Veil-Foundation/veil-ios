@@ -70,11 +70,11 @@ struct GroupMembersView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.annotation(for: member.id).nameOverride ?? member.name)
-                        .foregroundStyle(member.xraySupported ? .primary : .secondary)
+                        .foregroundStyle(VeilCoreProfileBuilder.supports(member) ? .primary : .secondary)
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         Text(member.proto.rawValue.uppercased())
-                        if !member.xraySupported {
+                        if !VeilCoreProfileBuilder.supports(member) {
                             Text(loc("needs sing-box")).foregroundStyle(.orange)
                         }
                         if let observed {

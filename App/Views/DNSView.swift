@@ -42,6 +42,24 @@ struct DNSView: View {
             }
 
             Section {
+                Picker(loc("Bootstrap server DNS"), selection: $store.settings.serverDnsMode) {
+                    ForEach(ServerDnsMode.allCases) { mode in
+                        Text(loc(mode.title)).tag(mode)
+                    }
+                }
+                if store.settings.serverDnsMode == .custom {
+                    TextField("1.1.1.1 / tls://… / https://…", text: $store.settings.customServerDns)
+                        .font(.callout.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+            } header: {
+                Text(loc("Bootstrap DNS"))
+            } footer: {
+                Text(loc("Resolves your VPN server's own hostname before the tunnel connects."))
+            }
+
+            Section {
                 Toggle(loc("FakeIP"), isOn: dns.fakeIPEnabled)
                 if store.settings.dns.fakeIPEnabled {
                     LabeledContent("IPv4") {
@@ -87,7 +105,7 @@ struct DNSView: View {
             } header: {
                 Text(loc("Servers"))
             } footer: {
-                Text(loc("Xray has no DNS over TLS; use DNS over HTTPS or QUIC for an encrypted resolver."))
+                Text(loc("Veil Core supports DoH, DoT, DoQ, DoH3, UDP, TCP, and System resolvers."))
             }
 
             Section {
@@ -145,7 +163,7 @@ struct DNSView: View {
             Text(verbatim: loc(server.kind.title)
                  + (server.server.isEmpty ? "" : " · \(server.server)"))
                 .font(.caption2)
-                .foregroundStyle(server.kind == .tls ? Color.orange : Color.secondary)
+                .foregroundStyle(Color.secondary)
         }
     }
 
@@ -173,8 +191,8 @@ struct DNSServerEditor: View {
     @State private var entry = DNSServerEntry(tag: "")
     @State private var loaded = false
 
-    /// Xray speaks no DNS over TLS, so it is not offered here.
-    private static let kinds: [DNSServerEntry.Kind] = [.https, .quic, .udp, .tcp, .local, .h3]
+    /// Veil Core supports all DNS transports including DNS over TLS.
+    private static let kinds: [DNSServerEntry.Kind] = [.https, .tls, .quic, .udp, .tcp, .local, .h3]
 
     var body: some View {
         let isBuiltin = DNSView.builtinTags.contains(entry.tag)
@@ -220,13 +238,8 @@ struct DNSServerEditor: View {
                     }
                 }
             } footer: {
-                if entry.kind == .tls {
-                    Text(loc("Xray has no DNS over TLS; use DNS over HTTPS or QUIC for an encrypted resolver."))
-                        .foregroundStyle(.orange)
-                } else if entry.kind == .h3 {
-                    Text(loc("Xray asks this resolver over HTTP/2, which every public DNS-over-HTTP/3 resolver also serves."))
-                } else if entry.kind == .quic {
-                    Text(loc("DNS over QUIC always goes direct in Xray."))
+                if entry.kind == .h3 {
+                    Text(loc("Queries this resolver over HTTP/3 or HTTP/2."))
                 }
             }
 
@@ -280,7 +293,7 @@ struct DetourPicker: View {
                     }
                 }
             }
-            let runnable = store.allServers.filter(\.xraySupported)
+            let runnable = store.allServers.filter(VeilCoreProfileBuilder.supports)
             if !runnable.isEmpty {
                 Section(loc("Servers")) {
                     ForEach(runnable) { server in
@@ -298,7 +311,7 @@ struct DetourPicker: View {
     private var knownDetours: Set<String> {
         var tags: Set<String> = ["", ProfileTags.defaultSelector, ProfileTags.direct]
         tags.formUnion(store.allGroups.map { ProfileTags.group($0.id) })
-        tags.formUnion(store.allServers.filter(\.xraySupported).map { ProfileTags.server($0.id) })
+        tags.formUnion(store.allServers.filter(VeilCoreProfileBuilder.supports).map { ProfileTags.server($0.id) })
         return tags
     }
 }

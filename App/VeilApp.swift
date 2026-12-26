@@ -7,11 +7,12 @@ struct VeilApp: App {
     @State private var pinger = PingTester()
     @State private var loc = Loc()
     @State private var backdrop = MenuBackdrop()
+    @State private var pendingImportText: String?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            RootView(pendingImportText: $pendingImportText)
                 .environment(store)
                 .environment(tunnel)
                 .environment(pinger)
@@ -20,36 +21,35 @@ struct VeilApp: App {
                 .preferredColorScheme(colorScheme)
                 .environment(\.layoutDirection, loc.isRTL ? .rightToLeft : .leftToRight)
                 .task { await bootstrap() }
+                .onOpenURL { url in handleDeepLink(url) }
                 .onChange(of: scenePhase) { _, phase in
-                    // iOS gives an app no background timer worth having, so the
-                    // sources are brought up to date whenever it comes forward.
-                    // A menu cannot outlive the app leaving the screen; never
-                    // come back to a blurred window.
-                    if phase != .active { backdrop.reset() }
-                    guard phase == .active else { return }
+                    if phase != .active {
+                        backdrop.reset()
+                        tunnel.setQuiet(true)
+                        return
+                    }
+                    tunnel.setQuiet(false)
                     Task { await refreshInBackground() }
                 }
         }
     }
 
     private func bootstrap() async {
+        ThemeDissolve.warmUp()
+        tunnel.bind(store: store)
         loc.language = store.settings.language
         tunnel.notifyOnConnect = store.settings.notifyOnConnect
         TunnelController.lastActiveID = store.selectedServerID
-        // The app no longer hides servers; one hidden by an earlier build
-        // would otherwise stay out of every group with no switch to undo it.
-        for (id, note) in store.settings.nodeAnnotations where note.hidden {
-            store.setHidden(false, serverID: id)
-        }
         if store.settings.notifyOnConnect {
             NotificationManager.requestAuthorization()
         }
 
         await tunnel.loadManager()
+        tunnel.publishWidgetSnapshot()
         await refreshInBackground()
 
         if store.settings.autoConnectOnLaunch, !tunnel.isConnected,
-           let id = store.selectedServerID, store.server(withID: id) != nil {
+           let id = store.selectedServerID, store.canRun(id) {
             await tunnel.connect(to: id, store: store)
         }
     }
@@ -57,7 +57,6 @@ struct VeilApp: App {
     private func refreshInBackground() async {
         await SubscriptionService.refreshDue(store)
         await CommunityListManager.shared.refreshDue(store.settings)
-        // Geo databases only matter when something names geosite:/geoip:.
         if store.routingNeedsGeoAssets, !GeoAssetManager.shared.hasAssets,
            !GeoAssetManager.shared.isDownloading {
             await GeoAssetManager.shared.download(source: store.settings.geoSource,
@@ -66,23 +65,72 @@ struct VeilApp: App {
         }
     }
 
+    private func handleDeepLink(_ url: URL) {
+        let raw = url.absoluteString
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "veil" {
+            if url.host?.lowercased() == "connect" {
+                if let idStr = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "id" })?.value,
+                   let id = UUID(uuidString: idStr), store.canRun(id) {
+                    store.select(id)
+                    Task { await tunnel.connect(to: id, store: store) }
+                } else if let id = store.selectedServerID, store.canRun(id) {
+                    Task { await tunnel.connect(to: id, store: store) }
+                }
+                return
+            }
+            if url.host?.lowercased() == "disconnect" {
+                tunnel.disconnect()
+                return
+            }
+            if url.host?.lowercased() == "toggle" {
+                if tunnel.isConnected {
+                    tunnel.disconnect()
+                } else if let id = store.selectedServerID, store.canRun(id) {
+                    Task { await tunnel.connect(to: id, store: store) }
+                }
+                return
+            }
+        }
+        // Any share link, subscription URL, or veil://add?url=... opens AddView pre-filled.
+        pendingImportText = raw
+    }
+
     private var colorScheme: ColorScheme? {
         switch store.settings.appearance {
         case .system: return nil
         case .light:  return .light
-        case .dark:   return .dark
+        case .dark, .amoled: return .dark
         }
     }
 }
 
-/// The four places the app has: what to connect through, where it comes from,
-/// where traffic goes, and how the app behaves.
+extension View {
+    /// Pitch-black OLED dark surface for `.dark` (and legacy `.amoled`).
+    @ViewBuilder
+    func veilListAppearance(_ appearance: AppAppearance) -> some View {
+        switch appearance {
+        case .dark, .amoled:
+            self
+                .scrollContentBackground(.hidden)
+                .background(Color.black.ignoresSafeArea())
+                .listRowBackground(Color(white: 0.05))
+        case .system, .light:
+            self
+        }
+    }
+}
+
+/// Native 4-5 tab Liquid Glass navigation: Servers, Stats, (optional Sources), Routing, Settings.
 struct RootView: View {
     @Environment(ServerStore.self) private var store
     @Environment(Loc.self) private var loc
     @Environment(MenuBackdrop.self) private var backdrop
 
-    enum Tab: Hashable { case servers, sources, routing, settings }
+    @Binding var pendingImportText: String?
+
+    enum Tab: Hashable { case servers, stats, sources, routing, settings }
     @State private var tab: Tab = .servers
 
     var body: some View {
@@ -90,6 +138,9 @@ struct RootView: View {
             ContentView()
                 .tabItem { Label(loc("Servers"), systemImage: "server.rack") }
                 .tag(Tab.servers)
+            StatsView()
+                .tabItem { Label(loc("Stats"), systemImage: "chart.bar.xaxis") }
+                .tag(Tab.stats)
             if store.settings.showSourcesTab {
                 SourcesView()
                     .tabItem { Label(loc("Sources"), systemImage: "square.stack.3d.up") }
@@ -102,7 +153,13 @@ struct RootView: View {
                 .tabItem { Label(loc("Settings"), systemImage: "gearshape") }
                 .tag(Tab.settings)
         }
-        // The menu and its preview live above this view, so they stay sharp.
+        .background(store.settings.appearance == .amoled ? Color.black.ignoresSafeArea() : nil)
+        .sheet(isPresented: Binding(
+            get: { pendingImportText != nil },
+            set: { if !$0 { pendingImportText = nil } }
+        )) {
+            AddView(initialText: pendingImportText ?? "")
+        }
         .blur(radius: backdrop.isOpen ? 24 : 0, opaque: true)
         .animation(.easeOut(duration: 0.25), value: backdrop.isOpen)
     }

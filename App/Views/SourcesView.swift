@@ -277,7 +277,7 @@ struct SourceDetailView: View {
         HStack(spacing: 8) {
             Text(server.proto.rawValue.uppercased())
                 .font(.caption2.monospaced())
-                .foregroundStyle(server.xraySupported ? Color.secondary : Color.orange)
+                .foregroundStyle(VeilCoreProfileBuilder.supports(server) ? Color.secondary : Color.orange)
                 .frame(width: 70, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(store.annotation(for: server.id).nameOverride ?? server.name)

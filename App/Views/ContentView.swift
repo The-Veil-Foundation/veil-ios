@@ -76,6 +76,7 @@ struct ContentView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .veilListAppearance(store.settings.appearance)
             // The default gap between inset sections is sized for settings
             // screens; between a list's cards it reads as empty space.
             .listSectionSpacing(12)
@@ -138,6 +139,13 @@ struct ContentView: View {
                         Label(loc("Refresh"), systemImage: "arrow.clockwise")
                     }
                     .disabled(isRefreshing)
+
+                    Button {
+                        Task { await runSmartPick() }
+                    } label: {
+                        Label(loc("Smart pick"), systemImage: "wand.and.stars")
+                    }
+                    .disabled(store.allServers.isEmpty)
 
                     Button {
                         pinger.test(store.allServers)
@@ -339,6 +347,51 @@ struct ContentView: View {
     private func pingAllIfUntested() {
         guard !pinger.hasResults, !pinger.isBusy else { return }
         pinger.test(store.allServers)
+    }
+
+    private func runSmartPick() async {
+        let servers = store.allServers.filter { $0.hasEndpoint && VeilCoreProfileBuilder.supports($0) }
+        guard !servers.isEmpty else { return }
+        let settings = store.settings
+        let dial = VeilCoreProfileBuilder.dialContext(settings: settings, allServers: servers)
+        let profiles: [[String: Any]] = servers.map { s in
+            var obj = VeilCoreProfileBuilder.singleProfileObject(for: s, balancerStrategy: settings.balancerStrategy, dial: dial)
+            obj["remarks"] = s.id.uuidString
+            return obj
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: profiles) else { return }
+        let cfgJSON = String(decoding: data, as: UTF8.self)
+        let remarks = servers.map { $0.id.uuidString }
+        let tune = VeilCoreProfileBuilder.mobileTuneJSON(settings: settings)
+        let pingURL = settings.effectivePingURL.absoluteString
+
+        let results: [String: Int] = await Task.detached(priority: .userInitiated) {
+            (try? VeilCoreBridge.ping(
+                config: cfgJSON,
+                remarks: remarks,
+                mode: 3,
+                parallel: 12,
+                timeoutMs: 3500,
+                pingURL: pingURL,
+                tune: tune,
+                onResult: { _, _, _ in }
+            )) ?? [:]
+        }.value
+
+        var pingsByID: [UUID: Int] = [:]
+        for (k, ms) in results where ms > 0 {
+            if let id = UUID(uuidString: k) { pingsByID[id] = ms }
+        }
+        if let best = SmartPick.fastestCandidates(
+            servers: servers,
+            annotations: store.settings.nodeAnnotations,
+            pings: pingsByID,
+            limit: 1
+        ).first {
+            AppEventLog.shared.recordCheck("Smart pick selected \(best.name) (\(pingsByID[best.id] ?? 0) ms)")
+            store.select(best.id)
+            await tunnel.connect(to: best.id, store: store)
+        }
     }
 }
 
@@ -548,7 +601,7 @@ struct ServerSectionView: View {
                             isManual: Bool, isActive: Bool) -> RowMenu {
         let main: [RowMenuItem] = [
             .button(tunnel.isConnected ? loc("Switch here") : loc("Connect"),
-                    systemImage: "bolt.fill", disabled: !server.xraySupported) {
+                    systemImage: "bolt.fill", disabled: !VeilCoreProfileBuilder.supports(server)) {
                 store.select(server.id)
                 Task { await tunnel.connect(to: server.id, store: store) }
             },
@@ -563,7 +616,13 @@ struct ServerSectionView: View {
             .button(loc("Show QR code"), systemImage: "qrcode") { qrServer = server }
         ]
 
+        let isChainEntry = store.settings.chainEntryServerID == server.id
         var advanced: [RowMenuItem] = [
+            .button(isChainEntry ? loc("Remove from chain") : loc("Use as chain entry"),
+                    systemImage: isChainEntry ? "link.badge.minus" : "link") {
+                store.settings.chainEntryServerID = isChainEntry ? nil : server.id
+                store.save()
+            },
             .button(loc("Rename and tag…"), systemImage: "tag") { annotating = server },
             .button(annotation.hidden ? loc("Unhide") : loc("Hide"),
                     systemImage: annotation.hidden ? "eye" : "eye.slash") {
@@ -658,12 +717,10 @@ struct StatusCard: View {
             }
 
             if tunnel.isConnected {
-                HStack(spacing: 20) {
+                HStack(spacing: 16) {
                     trafficLabel(icon: "arrow.up", bytes: tunnel.uplinkBytes)
                     trafficLabel(icon: "arrow.down", bytes: tunnel.downlinkBytes)
                     if let since = tunnel.connectedSince {
-                        // Drawn by the system from the start time; nothing in
-                        // the app ticks to keep it current.
                         Label {
                             Text(since, style: .timer)
                         } icon: {
@@ -673,6 +730,16 @@ struct StatusCard: View {
                         .foregroundStyle(.secondary)
                     }
                 }
+                Button {
+                    Task { await tunnel.togglePause() }
+                } label: {
+                    Label(tunnel.isPaused ? loc("Resume") : loc("Pause"),
+                          systemImage: tunnel.isPaused ? "play.fill" : "pause.fill")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(tunnel.isPaused ? .orange : .secondary)
             }
 
             if tunnel.hasUnappliedChanges(store: store) {
@@ -695,21 +762,22 @@ struct StatusCard: View {
         .padding(.vertical, 16)
     }
 
-    /// The shield *is* the connect control — hold it to toggle the tunnel.
-    /// A deliberate press beats a button you can hit by accident, since
-    /// dropping the VPN mid-session is disruptive.
+    /// The shield *is* the connect control — either hold-to-toggle or instant
+    /// tap depending on `store.settings.requireHoldToConnect`.
     private var shieldControl: some View {
-        ZStack {
+        let requiresHold = store.settings.requireHoldToConnect
+        return ZStack {
             Circle()
                 .fill(statusColor.opacity(0.16))
                 .frame(width: 104, height: 104)
 
-            // Fills while held; completing the ring is what fires the action.
-            Circle()
-                .trim(from: 0, to: holdProgress)
-                .stroke(statusColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .frame(width: 104, height: 104)
+            if requiresHold {
+                Circle()
+                    .trim(from: 0, to: holdProgress)
+                    .stroke(statusColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 104, height: 104)
+            }
 
             Image(systemName: tunnel.isConnected ? "shield.lefthalf.filled" : "shield.slash")
                 .font(.system(size: 40, weight: .medium))
@@ -719,10 +787,15 @@ struct StatusCard: View {
         .scaleEffect(isHolding ? 0.93 : 1)
         .animation(.easeOut(duration: 0.15), value: isHolding)
         .contentShape(Circle())
+        .onTapGesture {
+            guard !requiresHold else { return }
+            toggle()
+        }
         .onLongPressGesture(minimumDuration: Self.holdDuration) {
+            guard requiresHold else { return }
             toggle()
         } onPressingChanged: { pressing in
-            guard canToggle else { return }
+            guard requiresHold, canToggle else { return }
             isHolding = pressing
             withAnimation(.linear(duration: pressing ? Self.holdDuration : 0.2)) {
                 holdProgress = pressing ? 1 : 0
@@ -745,11 +818,15 @@ struct StatusCard: View {
 
     private var holdHint: String {
         if !canToggle && !tunnel.isConnected { return " " }
-        return tunnel.isConnected ? loc("Hold to disconnect") : loc("Hold to connect")
+        if store.settings.requireHoldToConnect {
+            return tunnel.isConnected ? loc("Hold to disconnect") : loc("Hold to connect")
+        }
+        return tunnel.isConnected ? loc("Tap to disconnect") : loc("Tap to connect")
     }
 
     private func toggle() {
         guard canToggle else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         withAnimation(.easeOut(duration: 0.2)) { holdProgress = 0 }
         isHolding = false
         if tunnel.isConnected {
@@ -769,7 +846,7 @@ struct StatusCard: View {
         switch tunnel.state {
         case .disconnected: return loc("Disconnected")
         case .connecting:   return loc("Connecting…")
-        case .connected:    return loc("Connected")
+        case .connected:    return tunnel.isPaused ? loc("Paused") : loc("Connected")
         case .failed:       return loc("Failed")
         }
     }

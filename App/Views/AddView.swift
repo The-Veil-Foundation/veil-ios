@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 
 /// The single "add something" screen.
 ///
@@ -11,11 +12,14 @@ struct AddView: View {
     @Environment(Loc.self) private var loc
     @Environment(\.dismiss) private var dismiss
 
+    var initialText: String = ""
+
     @State private var text = ""
     @State private var nameText = ""
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showScanner = false
+    @State private var showFileImporter = false
     @State private var photoItem: PhotosPickerItem?
 
     private var input: AddInput { AddInputClassifier.classify(text) }
@@ -54,6 +58,11 @@ struct AddView: View {
                     }
                     PhotosPicker(selection: $photoItem, matching: .images) {
                         Label(fromImageTitle, systemImage: "photo")
+                    }
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label(loc("Import file…"), systemImage: "doc")
                     }
                     // A system paste button rather than reading
                     // UIPasteboard ourselves: that would pop the "Allow Paste?"
@@ -100,6 +109,15 @@ struct AddView: View {
                     append(payload)
                 }
             }
+            .fileImporter(isPresented: $showFileImporter,
+                          allowedContentTypes: [.json, .plainText, .yaml, .data]) { result in
+                handleFileImport(result)
+            }
+            .onAppear {
+                if text.isEmpty && !initialText.isEmpty {
+                    text = initialText
+                }
+            }
             .onChange(of: photoItem) { _, item in
                 guard let item else { return }
                 Task { await decode(item) }
@@ -125,7 +143,7 @@ struct AddView: View {
                   systemImage: "arrow.down.circle")
                 .foregroundStyle(.green)
         case .unrecognized where text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
-            Text(loc("vless:// · vmess:// · trojan:// · ss:// · wireguard:// · https://…/sub"))
+            Text(loc("vless:// · vmess:// · trojan:// · ss:// · hysteria2:// · tuic:// · anytls:// · wireguard:// · https://…/sub"))
         case .unrecognized:
             Label(loc("Not a link or subscription URL"), systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.orange)
@@ -137,6 +155,22 @@ struct AddView: View {
         guard !trimmed.isEmpty else { return }
         errorMessage = nil
         text += text.isEmpty ? trimmed : "\n" + trimmed
+    }
+
+    private func handleFileImport(_ result: Result<URL, Error>) {
+        switch result {
+        case .success(let url):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url), data.count <= 4 * 1024 * 1024 else {
+                errorMessage = loc("Could not read that file (max 4 MB).")
+                return
+            }
+            let content = String(decoding: data, as: UTF8.self)
+            append(content)
+        case .failure(let err):
+            errorMessage = err.localizedDescription
+        }
     }
 
     private func decode(_ item: PhotosPickerItem) async {

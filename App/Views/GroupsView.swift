@@ -431,7 +431,7 @@ struct MemberPickerView: View {
                             } label: {
                                 HStack {
                                     Text(store.annotation(for: server.id).nameOverride ?? server.name)
-                                        .foregroundStyle(server.xraySupported ? .primary : .secondary)
+                                        .foregroundStyle(VeilCoreProfileBuilder.supports(server) ? .primary : .secondary)
                                         .lineLimit(1)
                                     Spacer()
                                     if memberIDs.contains(server.id) {
