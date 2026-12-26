@@ -145,7 +145,7 @@ struct RulesListView: View {
                 Text(loc(rule.target.title(servers: store.allServers, groups: store.allGroups)))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if !Self.runsOnXray(rule) {
+                if !Self.isSupportedOnIOS(rule) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -161,12 +161,9 @@ struct RulesListView: View {
         .opacity(rule.enabled ? 1 : 0.55)
     }
 
-    /// Whether this build can enforce the rule at all. Application matching
-    /// and inversion are sing-box features, and a rule that cannot be honoured
-    /// must not look configured.
-    static func runsOnXray(_ rule: RoutingRule) -> Bool {
-        !rule.needsProcessMatching && !rule.invert && rule.ruleSets.isEmpty
-            && rule.clashMode.isEmpty
+    /// Whether iOS can enforce the rule (process matching is unavailable on iOS).
+    static func isSupportedOnIOS(_ rule: RoutingRule) -> Bool {
+        !rule.needsProcessMatching
     }
 
     private func importCoreSmartRules() {
@@ -313,12 +310,12 @@ struct RuleEditorView: View {
             } header: {
                 Text(loc("Protocols (sniffed)"))
             } footer: {
-                Text(loc("Xray recognises http, tls, quic and bittorrent."))
+                Text(loc("Veil Core recognises http, tls, quic and bittorrent."))
             }
 
-            if !RulesListView.runsOnXray(rule) {
+            if !RulesListView.isSupportedOnIOS(rule) {
                 Section {
-                    Label(loc("This rule matches applications or is inverted. Only the sing-box core on the Mac can do that, so this build leaves it out."),
+                    Label(loc("Per-application matching is not available on iOS, so this rule is skipped."),
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)

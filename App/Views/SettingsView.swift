@@ -416,8 +416,6 @@ private struct DiagnosticsSettingsPage: View {
     @Environment(TunnelController.self) private var tunnel
     @Environment(Loc.self) private var loc
 
-    @State private var report: String?
-    @State private var copied = false
     @State private var showLogs = false
 
     var body: some View {
@@ -459,19 +457,7 @@ private struct DiagnosticsSettingsPage: View {
             }
 
             Section {
-                if let report {
-                    ShareLink(item: report) {
-                        Label(loc("Share"), systemImage: "square.and.arrow.up")
-                    }
-                    Button(copied ? loc("Copied") : loc("Copy"), systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = report
-                        copied = true
-                    }
-                } else {
-                    Button(loc("Export diagnostics"), systemImage: "stethoscope") {
-                        report = Diagnostics.report(store: store, logText: tunnel.logs)
-                    }
-                }
+                CopyDiagnosticsButton()
             } header: {
                 Text(loc("Safe report"))
             } footer: {

@@ -29,6 +29,7 @@ struct ContentView: View {
     @State private var annotating: ProxyConfig?
     @State private var inspecting: ProxyConfig?
     @State private var groupDetail: ServerGroup?
+    @State private var diagnosticRequest: NodeDiagnosticSheet.Request?
 
     private var filter: ListFilter {
         var filter = ListFilter()
@@ -54,7 +55,15 @@ struct ContentView: View {
 
         NavigationStack {
             List {
-                Section { StatusCard().listRowInsets(EdgeInsets()) }
+                Section {
+                    StatusCard().listRowInsets(EdgeInsets())
+                }
+
+                if store.chainEntryServer != nil || store.server(withID: tunnel.activeServerID ?? store.selectedServerID)?.isYggdrasilAddress == true {
+                    Section {
+                        RouteChainCard()
+                    }
+                }
 
                 if store.subscriptions.isEmpty && store.settings.serverGroups.isEmpty {
                     Section { emptyState }
@@ -71,7 +80,8 @@ struct ContentView: View {
                                           qrServer: $qrServer,
                                           annotating: $annotating,
                                           inspecting: $inspecting,
-                                          groupDetail: $groupDetail)
+                                          groupDetail: $groupDetail,
+                                          diagnosticRequest: $diagnosticRequest)
                     }
                 }
             }
@@ -103,6 +113,7 @@ struct ContentView: View {
                                isEditable: store.subscriptionContaining(serverID: server.id)?.isManual == true)
             }
             .sheet(item: $groupDetail) { GroupMembersView(group: $0) }
+            .sheet(item: $diagnosticRequest) { NodeDiagnosticSheet(request: $0) }
             // A filter whose chips are gone would narrow the list invisibly.
             .onChange(of: store.settings.listGrouping) { _, _ in store.save() }
             .onChange(of: store.settings.showHiddenNodes) { _, _ in store.save() }
@@ -414,6 +425,7 @@ struct ServerSectionView: View {
     @Binding var annotating: ProxyConfig?
     @Binding var inspecting: ProxyConfig?
     @Binding var groupDetail: ServerGroup?
+    @Binding var diagnosticRequest: NodeDiagnosticSheet.Request?
 
     private var subscription: Subscription? {
         guard let id = section.subscriptionID else { return nil }
@@ -618,10 +630,17 @@ struct ServerSectionView: View {
 
         let isChainEntry = store.settings.chainEntryServerID == server.id
         var advanced: [RowMenuItem] = [
+            .button(loc("Check exit country"), systemImage: "globe",
+                    disabled: !VeilCoreProfileBuilder.supports(server)) {
+                diagnosticRequest = .init(server: server, mode: .country)
+            },
+            .button(loc("Speed test"), systemImage: "gauge.with.dots.needle.67percent",
+                    disabled: !VeilCoreProfileBuilder.supports(server)) {
+                diagnosticRequest = .init(server: server, mode: .speed)
+            },
             .button(isChainEntry ? loc("Remove from chain") : loc("Use as chain entry"),
                     systemImage: isChainEntry ? "link.badge.minus" : "link") {
-                store.settings.chainEntryServerID = isChainEntry ? nil : server.id
-                store.save()
+                store.setChainEntry(isChainEntry ? nil : server.id)
             },
             .button(loc("Rename and tag…"), systemImage: "tag") { annotating = server },
             .button(annotation.hidden ? loc("Unhide") : loc("Hide"),

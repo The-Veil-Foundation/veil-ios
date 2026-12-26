@@ -138,6 +138,23 @@ final class TunnelController {
 
     func connect(to id: UUID, store: ServerStore) async {
         boundStore = store
+
+        // Pre-flight validation using shared ConfigValidator (mirrors veil-macos).
+        if let server = store.resolvedActiveServer(for: id) {
+            if let missing = ConfigValidator.missingCredential(server) {
+                AppEventLog.shared.recordApp("Validation failed for \(server.name): \(missing)")
+                fail(missing)
+                return
+            }
+            if server.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !(1...65535).contains(server.port) {
+                let msg = "This node needs an address and a port between 1 and 65535."
+                AppEventLog.shared.recordApp("Validation failed for \(server.name): \(msg)")
+                fail(msg)
+                return
+            }
+        }
+
         let configJSON: String
         do {
             configJSON = try store.mobileProfileJSON(activeID: id)
