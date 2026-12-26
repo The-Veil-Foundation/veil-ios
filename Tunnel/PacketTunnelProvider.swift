@@ -7,7 +7,7 @@ import os
 ///
 /// Packet path: iOS routing table -> utun fd -> `rv-tun` -> `rv-core` -> proxy outbound.
 /// Supports hot `rv_reconfigure` without dropping the utun, `rv_network_changed`
-/// on Wi-Fi <-> cellular handovers, Pause/Resume, and `on_failing` failover signals.
+/// on Wi-Fi <-> cellular handovers, and Pause/Resume.
 final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     private let log = Logger(subsystem: "dev.local.veil", category: "tunnel")
@@ -17,7 +17,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var startedAt: Date?
     private var lastError: String?
     private var paused = false
-    private var failoverRequested = false
     private var tunFileDescriptor: Int32 = -1
     private var coreHandle: VeilCoreBridge.TunnelHandle?
 
@@ -48,7 +47,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                     self.session = session
                     self.tunFileDescriptor = fd
                     self.paused = false
-                    self.failoverRequested = false
                     try self.startCoreLocked(configJSON: configJSON, truncateLog: true)
                     self.startedAt = Date()
                 }
@@ -73,7 +71,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             stopCoreLocked()
             startedAt = nil
             paused = false
-            failoverRequested = false
             tunFileDescriptor = -1
         }
         completionHandler()
@@ -124,7 +121,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             },
             onFailing: { [weak self] in
                 self?.stateQueue.async {
-                    self?.failoverRequested = true
                     self?.log.warning("veil-core reported active server failing")
                 }
             }
@@ -164,7 +160,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         let before = session
         let next = TunnelSession.load()
         session = next
-        failoverRequested = false
 
         if !next.sameNetwork(as: before) {
             reapplyNetworkSettingsLocked()
@@ -354,10 +349,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         status.startedAt = startedAt
         status.lastError = lastError
         status.stats = stats
-        status.failoverRequested = failoverRequested
-        if failoverRequested {
-            failoverRequested = false
-        }
         if includeLog {
             status.log = Self.readLogTail(url: AppGroup.logURL, maxBytes: 32 * 1024)
         }

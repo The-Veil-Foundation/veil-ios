@@ -152,13 +152,6 @@ struct ContentView: View {
                     .disabled(isRefreshing)
 
                     Button {
-                        Task { await runSmartPick() }
-                    } label: {
-                        Label(loc("Smart pick"), systemImage: "wand.and.stars")
-                    }
-                    .disabled(store.allServers.isEmpty)
-
-                    Button {
                         pinger.test(store.allServers)
                     } label: {
                         Label(loc("Test Ping"), systemImage: "speedometer")
@@ -358,51 +351,6 @@ struct ContentView: View {
     private func pingAllIfUntested() {
         guard !pinger.hasResults, !pinger.isBusy else { return }
         pinger.test(store.allServers)
-    }
-
-    private func runSmartPick() async {
-        let servers = store.allServers.filter { $0.hasEndpoint && VeilCoreProfileBuilder.supports($0) }
-        guard !servers.isEmpty else { return }
-        let settings = store.settings
-        let dial = VeilCoreProfileBuilder.dialContext(settings: settings, allServers: servers)
-        let profiles: [[String: Any]] = servers.map { s in
-            var obj = VeilCoreProfileBuilder.singleProfileObject(for: s, balancerStrategy: settings.balancerStrategy, dial: dial)
-            obj["remarks"] = s.id.uuidString
-            return obj
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: profiles) else { return }
-        let cfgJSON = String(decoding: data, as: UTF8.self)
-        let remarks = servers.map { $0.id.uuidString }
-        let tune = VeilCoreProfileBuilder.mobileTuneJSON(settings: settings)
-        let pingURL = settings.effectivePingURL.absoluteString
-
-        let results: [String: Int] = await Task.detached(priority: .userInitiated) {
-            (try? VeilCoreBridge.ping(
-                config: cfgJSON,
-                remarks: remarks,
-                mode: 3,
-                parallel: 12,
-                timeoutMs: 3500,
-                pingURL: pingURL,
-                tune: tune,
-                onResult: { _, _, _ in }
-            )) ?? [:]
-        }.value
-
-        var pingsByID: [UUID: Int] = [:]
-        for (k, ms) in results where ms > 0 {
-            if let id = UUID(uuidString: k) { pingsByID[id] = ms }
-        }
-        if let best = SmartPick.fastestCandidates(
-            servers: servers,
-            annotations: store.settings.nodeAnnotations,
-            pings: pingsByID,
-            limit: 1
-        ).first {
-            AppEventLog.shared.recordCheck("Smart pick selected \(best.name) (\(pingsByID[best.id] ?? 0) ms)")
-            store.select(best.id)
-            await tunnel.connect(to: best.id, store: store)
-        }
     }
 }
 

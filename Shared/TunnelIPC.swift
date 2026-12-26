@@ -53,7 +53,6 @@ struct TunnelStatus: Codable {
     var log: String = ""
     var stats: CoreStatsSnapshot = CoreStatsSnapshot()
     var resolvedIP: String?
-    var failoverRequested: Bool = false
 
     func encoded() -> Data { (try? JSONEncoder().encode(self)) ?? Data() }
 

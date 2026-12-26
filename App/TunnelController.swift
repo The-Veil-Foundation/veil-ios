@@ -46,8 +46,6 @@ final class TunnelController {
     private var lastSampleUp: Int64 = 0
     private var lastSampleDown: Int64 = 0
     private var lastSampleTime: TimeInterval = 0
-    private var lastFailoverAt: Date = .distantPast
-    private var failoverInFlight = false
 
     var isConnected: Bool { state == .connected }
 
@@ -456,37 +454,6 @@ final class TunnelController {
         if !status.serverName.isEmpty { activeServerName = status.serverName }
         if let startedAt = status.startedAt, connectedSince == nil {
             connectedSince = startedAt
-        }
-        if status.failoverRequested {
-            triggerAutoFailoverIfAllowed()
-        }
-    }
-
-    private func triggerAutoFailoverIfAllowed() {
-        guard !failoverInFlight,
-              Date().timeIntervalSince(lastFailoverAt) >= 6.0,
-              let store = boundStore,
-              store.settings.autoFailoverEnabled,
-              let failedID = activeServerID else { return }
-
-        failoverInFlight = true
-        lastFailoverAt = Date()
-        Task {
-            defer { failoverInFlight = false }
-            let activeSubID = store.subscriptionContaining(serverID: failedID)?.id
-            let candidates = SmartPick.failoverCandidates(
-                excluding: failedID,
-                servers: store.allServers,
-                annotations: store.settings.nodeAnnotations,
-                pings: [:],
-                activeSubscriptionID: activeSubID,
-                subscriptionForServer: { store.subscriptionContaining(serverID: $0)?.id }
-            )
-            guard let next = candidates.first else { return }
-            AppEventLog.shared.recordApp("Auto-failover switching to \(next.name)", level: .warn)
-            store.selectedServerID = next.id
-            store.save()
-            await connect(to: next.id, store: store)
         }
     }
 

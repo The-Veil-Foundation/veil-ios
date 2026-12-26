@@ -111,10 +111,9 @@ struct SettingsView: View {
     }
 
     private var connectionSubtitle: String {
-        var parts: [String] = []
-        if store.settings.onDemandEnabled { parts.append(loc("On-Demand")) }
-        if store.settings.autoFailoverEnabled { parts.append(loc("Failover")) }
-        return parts.isEmpty ? loc("Startup, On-Demand, profile") : parts.joined(separator: " · ")
+        store.settings.onDemandEnabled
+            ? loc("On-Demand")
+            : loc("Startup, On-Demand, profile")
     }
 
     private func settingsRow(title: String, subtitle: String, icon: String) -> some View {
@@ -147,7 +146,7 @@ private struct ConnectionSettingsPage: View {
     var body: some View {
         @Bindable var store = store
         Form {
-            Section(loc("Startup & failover")) {
+            Section(loc("Startup")) {
                 Toggle(isOn: $store.settings.requireHoldToConnect) {
                     HintLabel(loc("Hold shield to connect"),
                               loc("When off, a single tap on the shield connects or disconnects immediately."))
@@ -155,8 +154,6 @@ private struct ConnectionSettingsPage: View {
                 .onChange(of: store.settings.requireHoldToConnect) { _, _ in store.save() }
                 Toggle(loc("Auto-connect on launch"), isOn: $store.settings.autoConnectOnLaunch)
                     .onChange(of: store.settings.autoConnectOnLaunch) { _, _ in store.save() }
-                Toggle(loc("Auto-failover on server failure"), isOn: $store.settings.autoFailoverEnabled)
-                    .onChange(of: store.settings.autoFailoverEnabled) { _, _ in store.save() }
                 Toggle(loc("Background balancer probes"), isOn: $store.settings.balancerBackgroundProbes)
                     .onChange(of: store.settings.balancerBackgroundProbes) { _, _ in store.save() }
                 Toggle(loc("Notify on connect / disconnect"), isOn: $store.settings.notifyOnConnect)
