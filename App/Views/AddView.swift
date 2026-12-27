@@ -16,13 +16,21 @@ struct AddView: View {
 
     @State private var text = ""
     @State private var nameText = ""
+    @State private var sendID = true
+    @State private var separateID = true
+    @State private var pendingID = DeviceID.shortened(UUID().uuidString)
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showScanner = false
     @State private var showFileImporter = false
     @State private var photoItem: PhotosPickerItem?
+    @State private var detent: PresentationDetent = .height(440)
 
     private var input: AddInput { AddInputClassifier.classify(text) }
+    private var isSubscriptionInput: Bool {
+        if case .subscription = input { return true }
+        return false
+    }
 
     var body: some View {
         // PhotosPicker's label builder is @Sendable, so the localized title has
@@ -70,6 +78,8 @@ struct AddView: View {
                                     Button {
                                         text = ""
                                         nameText = ""
+                                        sendID = store.settings.sendHwid
+                                        separateID = true
                                         errorMessage = nil
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
@@ -97,15 +107,46 @@ struct AddView: View {
                             .padding(.horizontal, 4)
                     }
 
-                    if case .subscription = input {
+                    if case .subscription(let url) = input {
+                        let existing = store.subscriptions.first { $0.url == url }
+                        let sendsID = existing?.sendsDeviceID(global: store.settings.sendHwid) ?? sendID
                         TextField(loc("Name (optional)"), text: $nameText)
                             .autocorrectionDisabled()
+                            .disabled(isLoading)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
                             .background(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .fill(Color(.secondarySystemGroupedBackground))
                             )
+
+                        if existing == nil {
+                            VStack(spacing: 0) {
+                                Toggle(loc("Send HWID with subscription requests"), isOn: $sendID)
+                                    .font(.subheadline)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                if sendID {
+                                    Divider()
+                                        .padding(.leading, 14)
+                                    Toggle(loc("Use a separate ID for this subscription"), isOn: $separateID)
+                                        .font(.subheadline)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                }
+                            }
+                            .disabled(isLoading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Color(.secondarySystemGroupedBackground))
+                            )
+                            .animation(.easeOut(duration: 0.18), value: sendID)
+                        } else {
+                            Text(loc(sendsID ? "The current device ID will be sent." : "No device ID will be sent."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                        }
                     }
 
                     if let errorMessage {
@@ -193,8 +234,20 @@ struct AddView: View {
                 handleFileImport(result)
             }
             .onAppear {
+                sendID = store.settings.sendHwid
                 if text.isEmpty && !initialText.isEmpty {
                     text = initialText
+                }
+                if isSubscriptionInput && detent == .height(440) {
+                    detent = .height(580)
+                }
+            }
+            .onChange(of: text) { _, _ in
+                if !isLoading { pendingID = DeviceID.shortened(UUID().uuidString) }
+            }
+            .onChange(of: isSubscriptionInput) { _, isSub in
+                if isSub && detent == .height(440) {
+                    detent = .height(580)
                 }
             }
             .onChange(of: photoItem) { _, item in
@@ -202,7 +255,7 @@ struct AddView: View {
                 Task { await decode(item) }
             }
         }
-        .presentationDetents([.height(440), .large])
+        .presentationDetents([.height(440), .height(580), .large], selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(28)
     }
@@ -293,10 +346,13 @@ struct AddView: View {
         case .subscription(let url):
             isLoading = true
             defer { isLoading = false }
-            let hwid = store.settings.sendHwid ? DeviceID.hwid : nil
+            let existing = store.subscriptions.first { $0.url == url }
+            let sendsID = existing?.sendsDeviceID(global: store.settings.sendHwid) ?? sendID
+            let unique = existing == nil && sendsID && separateID
+            let identifier = unique ? pendingID : (sendsID ? DeviceID.hwid(for: existing?.id) : nil)
             do {
                 let result = try await SubscriptionFetcher.fetch(
-                    url, hwid: hwid, userAgent: store.settings.userAgentOverride)
+                    url, hwid: identifier, userAgent: store.settings.userAgentOverride)
                 guard !result.servers.isEmpty else {
                     errorMessage = loc("The subscription returned no servers.")
                     return
@@ -304,12 +360,23 @@ struct AddView: View {
                 let name = nameText.isEmpty
                     ? (result.profileTitle ?? URL(string: url)?.host ?? loc("Subscription"))
                     : nameText
-                store.addOrUpdateSubscription(name: name, url: url,
-                                              servers: result.servers,
-                                              groups: result.payload.groups,
-                                              metadata: result.metadata,
-                                              format: result.payload.format,
-                                              skipped: result.payload.skipped)
+                guard let id = store.addOrUpdateSubscription(
+                    name: name, url: url,
+                    servers: result.servers,
+                    groups: result.payload.groups,
+                    metadata: result.metadata,
+                    format: result.payload.format,
+                    skipped: result.payload.skipped,
+                    updating: existing?.id
+                ) else { return }
+                if unique, let identifier { DeviceID.setManual(identifier, for: id) }
+                let global = store.settings.sendHwid
+                store.mutateSubscription(id: id) { source in
+                    if existing == nil {
+                        source.sendHWID = sendsID == global ? nil : sendsID
+                    }
+                    if result.metadata.hwidStatus == .notSupported { source.sendHWID = false }
+                }
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription
