@@ -475,10 +475,25 @@ private struct AboutSettingsPage: View {
             }
             Section(loc("Links")) {
                 Link(loc("GitHub"), destination: URL(string: "https://github.com/\(Self.repository)")!)
+                Link(destination: URL(string: "https://github.com/The-Veil-Foundation/veil-core")!) {
+                    Text(verbatim: "veil-core (GitHub)")
+                }
                 Link(loc("Changelog"),
                      destination: URL(string: "https://github.com/\(Self.repository)/blob/main/CHANGELOG.md")!)
                 Link(loc("Report an issue"),
                      destination: URL(string: "https://github.com/\(Self.repository)/issues")!)
+            }
+            Section {
+                LabeledContent(loc("License"), value: "GNU GPL-3.0-or-later")
+                LabeledContent(loc("Veil core"), value: "GPL-3.0-or-later (ryNet)")
+                Link(loc("License"),
+                     destination: URL(string: "https://github.com/\(Self.repository)/blob/main/LICENSE")!)
+                Link(loc("Third-party notices"),
+                     destination: URL(string: "https://github.com/\(Self.repository)/blob/main/THIRD_PARTY_LICENSES.txt")!)
+            } header: {
+                Text(loc("License"))
+            } footer: {
+                Text(verbatim: "Copyright © 2026 Daniil Shashimov · The Veil Foundation. \(loc("Free software without warranty."))")
             }
         }
         .veilListAppearance(store.settings.appearance)
