@@ -493,7 +493,7 @@ private struct AboutSettingsPage: View {
             } header: {
                 Text(loc("License"))
             } footer: {
-                Text(verbatim: "Copyright © 2026 Daniil Shashimov · The Veil Foundation. \(loc("Free software without warranty."))")
+                Text(verbatim: "Copyright © 2026 The Veil Foundation. \(loc("Free software without warranty."))")
             }
         }
         .veilListAppearance(store.settings.appearance)

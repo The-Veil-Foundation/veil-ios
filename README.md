@@ -104,7 +104,7 @@ Nothing in the app is paywalled — Veil remains free and open source either way
 
 ## License
 
-Copyright (C) 2026 Daniil Shashimov.
+Copyright (C) 2026 The Veil Foundation.
 
 Veil for iOS is free software, licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE), matching [veil-macos](https://github.com/The-Veil-Foundation/veil-macos).
 The linked [veil-core](https://github.com/The-Veil-Foundation/veil-core) library (based on [yzewe/ryNet](https://github.com/yzewe/ryNet)) is licensed under **GPL-3.0-or-later**.
