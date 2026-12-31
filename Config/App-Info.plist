@@ -19,6 +19,8 @@
 	</array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 The Veil Foundation</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
