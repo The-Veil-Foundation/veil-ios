@@ -7,6 +7,9 @@ struct RulesListView: View {
 
     @State private var isArranging = false
     @State private var editing: UUID?
+    @State private var showImportSheet = false
+    @State private var importText = ""
+    @State private var importStatus: String?
 
     var body: some View {
         @Bindable var store = store
@@ -67,6 +70,52 @@ struct RulesListView: View {
                 } label: {
                     Label(loc("From template"), systemImage: "wand.and.stars")
                 }
+                Button {
+                    importCoreSmartRules()
+                } label: {
+                    Label(loc("Import core smart rules (RU)"), systemImage: "sparkles")
+                }
+                Button {
+                    importText = ""
+                    importStatus = nil
+                    showImportSheet = true
+                } label: {
+                    Label(loc("Import Happ / JSON rules…"), systemImage: "square.and.arrow.down")
+                }
+            }
+            if let importStatus {
+                Section {
+                    Text(importStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .sheet(isPresented: $showImportSheet) {
+            NavigationStack {
+                Form {
+                    Section(loc("Paste happ://routing/… or JSON rules")) {
+                        TextEditor(text: $importText)
+                            .font(.system(.footnote, design: .monospaced))
+                            .frame(minHeight: 140)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                }
+                .navigationTitle(loc("Import rules"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(loc("Cancel")) { showImportSheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(loc("Import")) {
+                            importExternalRules(importText)
+                            showImportSheet = false
+                        }
+                        .disabled(importText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
             }
         }
         .environment(\.editMode, .constant(isArranging ? .active : .inactive))
@@ -96,7 +145,7 @@ struct RulesListView: View {
                 Text(loc(rule.target.title(servers: store.allServers, groups: store.allGroups)))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if !Self.runsOnXray(rule) {
+                if !Self.isSupportedOnIOS(rule) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -112,12 +161,65 @@ struct RulesListView: View {
         .opacity(rule.enabled ? 1 : 0.55)
     }
 
-    /// Whether this build can enforce the rule at all. Application matching
-    /// and inversion are sing-box features, and a rule that cannot be honoured
-    /// must not look configured.
-    static func runsOnXray(_ rule: RoutingRule) -> Bool {
-        !rule.needsProcessMatching && !rule.invert && rule.ruleSets.isEmpty
-            && rule.clashMode.isEmpty
+    /// Whether iOS can enforce the rule (process matching is unavailable on iOS).
+    static func isSupportedOnIOS(_ rule: RoutingRule) -> Bool {
+        !rule.needsProcessMatching
+    }
+
+    private func importCoreSmartRules() {
+        let raw = VeilCoreBridge.smartRulesJSON()
+        guard let data = raw.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            importStatus = loc("No smart rules available.")
+            return
+        }
+        let added = appendParsedRules(arr, prefix: "Smart")
+        importStatus = "\(loc("Imported")): \(added)"
+    }
+
+    private func importExternalRules(_ text: String) {
+        do {
+            let raw = try VeilCoreBridge.importRules(text)
+            guard let data = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let arr = obj["rules"] as? [[String: Any]] else {
+                importStatus = loc("No rules found.")
+                return
+            }
+            let added = appendParsedRules(arr, prefix: "Imported")
+            let skipped = obj["skipped"] as? Int ?? 0
+            importStatus = skipped > 0
+                ? "\(loc("Imported")): \(added) (\(loc("skipped")): \(skipped))"
+                : "\(loc("Imported")): \(added)"
+        } catch {
+            importStatus = error.localizedDescription
+        }
+    }
+
+    private func appendParsedRules(_ rawRules: [[String: Any]], prefix: String) -> Int {
+        var added = 0
+        for (idx, item) in rawRules.enumerated() {
+            let domains = (item["domain"] as? [String]) ?? []
+            let ips = (item["ip"] as? [String]) ?? []
+            let port = (item["port"] as? String) ?? ""
+            guard !domains.isEmpty || !ips.isEmpty || !port.isEmpty else { continue }
+            let tag = ((item["outboundTag"] as? String) ?? "proxy").lowercased()
+            let target: RuleTarget
+            switch tag {
+            case "direct": target = .direct
+            case "block": target = .block
+            default: target = .proxy
+            }
+            var rule = RoutingRule(name: (item["name"] as? String) ?? "\(prefix) #\(idx + 1)")
+            rule.domains = domains
+            rule.ips = ips
+            rule.port = port
+            rule.target = target
+            store.settings.customRules.append(rule)
+            added += 1
+        }
+        if added > 0 { store.save() }
+        return added
     }
 }
 
@@ -208,12 +310,12 @@ struct RuleEditorView: View {
             } header: {
                 Text(loc("Protocols (sniffed)"))
             } footer: {
-                Text(loc("Xray recognises http, tls, quic and bittorrent."))
+                Text(loc("Veil Core recognises http, tls, quic and bittorrent."))
             }
 
-            if !RulesListView.runsOnXray(rule) {
+            if !RulesListView.isSupportedOnIOS(rule) {
                 Section {
-                    Label(loc("This rule matches applications or is inverted. Only the sing-box core on the Mac can do that, so this build leaves it out."),
+                    Label(loc("Per-application matching is not available on iOS, so this rule is skipped."),
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -270,7 +372,7 @@ struct RuleTargetPicker: View {
                     }
                 }
             }
-            let runnable = servers.filter(\.xraySupported)
+            let runnable = servers.filter(VeilCoreProfileBuilder.supports)
             if !runnable.isEmpty {
                 Section(loc("Servers")) {
                     ForEach(runnable) { server in
@@ -290,7 +392,7 @@ struct RuleTargetPicker: View {
     private var orphanLabel: String? {
         switch target {
         case .server(let id):
-            return servers.contains { $0.id == id && $0.xraySupported } ? nil : loc("Missing server")
+            return servers.contains { $0.id == id && VeilCoreProfileBuilder.supports($0) } ? nil : loc("Missing server")
         case .group(let id):
             return groups.contains { $0.id == id } ? nil : loc("Missing group")
         case .proxy, .direct, .block:

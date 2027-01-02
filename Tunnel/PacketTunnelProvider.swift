@@ -3,19 +3,11 @@ import NetworkExtension
 import Network
 import os
 
-import XrayCore
-
-/// The whole VPN. NetworkExtension creates a utun interface for us and hands
-/// over its file descriptor; we give that descriptor to Xray-core, whose native
-/// layer-3 `tun` inbound terminates TCP/UDP off the wire with its own gVisor
-/// stack and dispatches every connection through the configured outbound.
+/// Full VPN tunnel powered by Rust `veil-core` (`rv-ios` via `VeilCoreBridge`).
 ///
-/// There is no tun2socks, no local SOCKS hop and no second core: the packet
-/// path is utun -> Xray -> server, entirely in this process.
-///
-/// Concurrency: NetworkExtension calls in on several queues, so every piece of
-/// mutable state below is confined to `stateQueue`. Methods whose names end in
-/// `Locked` must already be running on it.
+/// Packet path: iOS routing table -> utun fd -> `rv-tun` -> `rv-core` -> proxy outbound.
+/// Supports hot `rv_reconfigure` without dropping the utun, `rv_network_changed`
+/// on Wi-Fi <-> cellular handovers, and Pause/Resume.
 final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     private let log = Logger(subsystem: "dev.local.veil", category: "tunnel")
@@ -24,12 +16,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var session = TunnelSession()
     private var startedAt: Date?
     private var lastError: String?
-    /// Descriptor of the utun NetworkExtension gave us. Owned by the system —
-    /// we hand it to Xray but never close it.
+    private var paused = false
     private var tunFileDescriptor: Int32 = -1
+    private var coreHandle: VeilCoreBridge.TunnelHandle?
 
     private var pathMonitor: NWPathMonitor?
-    private var restartWorkItem: DispatchWorkItem?
+    private var hasSeenInitialPath = false
+    private var networkChangeWorkItem: DispatchWorkItem?
 
     // MARK: - Lifecycle
 
@@ -45,9 +38,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
                 try await setTunnelNetworkSettings(Self.makeNetworkSettings(session))
 
-                // The utun only exists once the settings are applied, so look
-                // for it here rather than at the top of startTunnel.
-                guard let fd = Self.findUtunDescriptor() else {
+                guard let fd = VeilCoreBridge.tunFileDescriptor() else {
                     throw TunnelError.noTunDescriptor
                 }
                 log.info("utun descriptor: \(fd, privacy: .public)")
@@ -55,6 +46,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 try stateQueue.sync {
                     self.session = session
                     self.tunFileDescriptor = fd
+                    self.paused = false
                     try self.startCoreLocked(configJSON: configJSON, truncateLog: true)
                     self.startedAt = Date()
                 }
@@ -63,8 +55,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 completion.value(nil)
             } catch {
                 stateQueue.sync { self.lastError = error.localizedDescription }
-                // This process is about to be torn down, so leave the reason
-                // somewhere the app can still find it.
                 try? Data(error.localizedDescription.utf8)
                     .write(to: AppGroup.lastErrorURL, options: .atomic)
                 log.error("startTunnel failed: \(error.localizedDescription, privacy: .public)")
@@ -80,76 +70,122 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         stateQueue.sync {
             stopCoreLocked()
             startedAt = nil
+            paused = false
             tunFileDescriptor = -1
         }
         completionHandler()
     }
 
     override func sleep(completionHandler: @escaping () -> Void) {
-        // Nothing to flush — Xray owns its connections. Just make sure a
-        // pending restart doesn't fire while the device is asleep.
         stateQueue.sync {
-            restartWorkItem?.cancel()
-            restartWorkItem = nil
+            networkChangeWorkItem?.cancel()
+            networkChangeWorkItem = nil
+            VeilCoreBridge.setQuiet(true)
         }
         completionHandler()
     }
 
     override func wake() {
-        // The link almost certainly changed underneath us; rebuild it.
-        scheduleCoreRestart(reason: "wake", after: 1.0)
+        stateQueue.async { [weak self] in
+            guard let self else { return }
+            VeilCoreBridge.setQuiet(false)
+            self.coreHandle?.networkChanged(dnsServers: self.session.dnsServers)
+        }
     }
 
     // MARK: - Core control
 
-    /// - Parameter truncateLog: only true for a fresh tunnel. A restart caused
-    ///   by a network change would otherwise wipe the very lines explaining why
-    ///   it happened.
     private func startCoreLocked(configJSON: String, truncateLog: Bool) throws {
-        var error: NSError?
         if truncateLog {
-            XrayPrepareLog(AppGroup.logURL.path, &error)
+            try? FileManager.default.createDirectory(at: AppGroup.logsDirectory, withIntermediateDirectories: true)
+            try? Data().write(to: AppGroup.logURL, options: .atomic)
         }
 
-        error = nil
-        let started = XrayStart(configJSON,
-                                Int(tunFileDescriptor),
-                                AppGroup.geoDirectory.path,
-                                session.maxMemoryMB,
-                                &error)
-        guard started else {
-            throw error ?? TunnelError.coreStartFailed("unknown")
-        }
+        VeilCoreBridge.setEnglish(session.isEnglish)
+
+        let handle = try VeilCoreBridge.start(
+            fd: tunFileDescriptor,
+            config: configJSON,
+            profile: session.profileRemarks,
+            hosts: "{}",
+            mtu: Int32(session.mtu),
+            geoDir: AppGroup.geoDirectory.path,
+            options: session.optionsJSON,
+            onExit: { [weak self] reason in
+                self?.stateQueue.async {
+                    guard let self, !self.paused else { return }
+                    self.lastError = reason
+                    self.log.error("veil-core exited unexpectedly: \(reason, privacy: .public)")
+                    self.scheduleAutoRestartLocked(after: 2.0)
+                }
+            },
+            onFailing: { [weak self] in
+                self?.stateQueue.async {
+                    self?.log.warning("veil-core reported active server failing")
+                }
+            }
+        )
+        coreHandle = handle
         lastError = nil
-        log.info("xray \(XrayVersion(), privacy: .public) running")
+        log.info("veil-core \(VeilCoreBridge.version(), privacy: .public) running")
     }
 
     private func stopCoreLocked() {
-        var error: NSError?
-        XrayStop(&error)
-        if let error {
-            log.error("xray stop: \(error.localizedDescription, privacy: .public)")
-        }
+        coreHandle?.stop()
+        coreHandle = nil
     }
 
-    /// Restarts Xray against the current config file while keeping the tunnel
-    /// (and its descriptor) up. Used both for switching servers and for
-    /// recovering from a network change.
-    private func restartCoreLocked(reason: String) {
-        guard tunFileDescriptor >= 0 else { return }
-        log.info("restarting core: \(reason, privacy: .public)")
-        reasserting = true
-        defer { reasserting = false }
+    private func scheduleAutoRestartLocked(after delay: TimeInterval) {
+        networkChangeWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !self.paused, self.tunFileDescriptor >= 0 else { return }
+            self.reasserting = true
+            defer { self.reasserting = false }
+            self.stopCoreLocked()
+            do {
+                self.session = TunnelSession.load()
+                let configJSON = try TunnelConfigWriter.loadConfig()
+                try self.startCoreLocked(configJSON: configJSON, truncateLog: false)
+            } catch {
+                self.lastError = error.localizedDescription
+                self.log.error("auto-restart failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        networkChangeWorkItem = item
+        stateQueue.asyncAfter(deadline: .now() + delay, execute: item)
+    }
 
-        stopCoreLocked()
+    private func reloadCoreLocked() {
+        guard tunFileDescriptor >= 0 else { return }
+        let before = session
+        let next = TunnelSession.load()
+        session = next
+
+        if !next.sameNetwork(as: before) {
+            reapplyNetworkSettingsLocked()
+        }
+
         do {
-            session = TunnelSession.load()
             let configJSON = try TunnelConfigWriter.loadConfig()
-            try startCoreLocked(configJSON: configJSON, truncateLog: false)
-            if startedAt == nil { startedAt = Date() }
+            if !paused, let handle = coreHandle, handle.isActive {
+                try handle.reconfigure(
+                    config: configJSON,
+                    profile: next.profileRemarks,
+                    hosts: "{}",
+                    geoDir: AppGroup.geoDirectory.path,
+                    options: next.optionsJSON
+                )
+                lastError = nil
+                log.info("hot-reconfigured veil-core to \(next.serverName, privacy: .public)")
+            } else if !paused {
+                reasserting = true
+                defer { reasserting = false }
+                stopCoreLocked()
+                try startCoreLocked(configJSON: configJSON, truncateLog: false)
+            }
         } catch {
             lastError = error.localizedDescription
-            log.error("restart failed: \(error.localizedDescription, privacy: .public)")
+            log.error("reconfigure failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -159,12 +195,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: session.serverAddress)
         settings.mtu = NSNumber(value: session.mtu)
 
-        // Benchmark/test-network range: no home or carrier network uses it, so
-        // the interface address can never collide with the physical one.
-        let ipv4 = NEIPv4Settings(addresses: ["198.18.0.1"], subnetMasks: ["255.255.255.0"])
+        let ipv4 = NEIPv4Settings(addresses: ["172.19.0.1"], subnetMasks: ["255.255.255.252"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
-        // The nodes themselves stay off the tunnel, so the app's latency
-        // probes measure the real path instead of the tunnel's own stack.
         ipv4.excludedRoutes = session.excludedAddresses
             .filter { !$0.contains(":") }
             .map { NEIPv4Route(destinationAddress: $0, subnetMask: "255.255.255.255") }
@@ -172,24 +204,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         settings.ipv4Settings = ipv4
 
         if session.ipv6Enabled {
-            let ipv6 = NEIPv6Settings(addresses: ["fd6e:a81b:704f:1211::1"],
-                                      networkPrefixLengths: [64])
+            let ipv6 = NEIPv6Settings(addresses: ["fdfe:dcba:9876::1"],
+                                      networkPrefixLengths: [126])
             ipv6.includedRoutes = [NEIPv6Route.default()]
-            ipv6.excludedRoutes = session.excludedRanges.compactMap(Self.ipv6Route)
+            // Exclude literal IPv6 server addresses as /128 as well as LAN ranges.
+            let v6Servers = session.excludedAddresses
+                .filter { $0.contains(":") }
+                .map { NEIPv6Route(destinationAddress: $0, networkPrefixLength: 128) }
+            ipv6.excludedRoutes = v6Servers + session.excludedRanges.compactMap(Self.ipv6Route)
             settings.ipv6Settings = ipv6
         }
 
         let dns = NEDNSSettings(servers: session.dnsServers)
-        // Empty match domain = "resolve everything through us", which is what
-        // sends the queries into the tunnel where Xray's DNS outbound answers.
         dns.matchDomains = [""]
         settings.dnsSettings = dns
 
         return settings
     }
 
-    /// Applies the current session's routes to the running tunnel. The utun
-    /// and its descriptor survive this; only the routing table changes.
     private func reapplyNetworkSettingsLocked() {
         let settings = Self.makeNetworkSettings(session)
         setTunnelNetworkSettings(settings) { [log] error in
@@ -199,7 +231,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         }
     }
 
-    /// `a.b.c.d/len` as a route; nil for v6 or anything malformed.
     private static func ipv4Route(_ cidr: String) -> NEIPv4Route? {
         let parts = cidr.split(separator: "/")
         guard parts.count == 2, !cidr.contains(":"),
@@ -209,7 +240,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         return NEIPv4Route(destinationAddress: String(parts[0]), subnetMask: mask)
     }
 
-    /// `prefix/len` as a route; nil for v4 or anything malformed.
     private static func ipv6Route(_ cidr: String) -> NEIPv6Route? {
         let parts = cidr.split(separator: "/")
         guard parts.count == 2, cidr.contains(":"),
@@ -218,40 +248,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                            networkPrefixLength: NSNumber(value: length))
     }
 
-    // MARK: - utun discovery
-
-    /// Finds the descriptor of the utun socket NetworkExtension opened for this
-    /// provider. There is no API for it, but that socket answers
-    /// `getsockopt(SYSPROTO_CONTROL, UTUN_OPT_IFNAME)` with its interface name,
-    /// which nothing else in the process does.
-    private static func findUtunDescriptor() -> Int32? {
-        let sysprotoControl: Int32 = 2
-        let utunOptIfname: Int32 = 2
-        var name = [CChar](repeating: 0, count: Int(IFNAMSIZ))
-
-        for fd in Int32(0)...1024 {
-            var length = socklen_t(name.count)
-            guard getsockopt(fd, sysprotoControl, utunOptIfname, &name, &length) == 0 else {
-                continue
-            }
-            let bytes = name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-            if String(decoding: bytes, as: UTF8.self).hasPrefix("utun") { return fd }
-        }
-        return nil
-    }
-
     // MARK: - Path monitoring
 
-    /// Wi-Fi <-> cellular handovers invalidate every socket Xray holds. iOS
-    /// keeps the utun alive across them, so all we have to do is rebuild the
-    /// core's connections — debounced, because one handover produces a burst of
-    /// path updates.
     private func startPathMonitor() {
         stopPathMonitor()
         let monitor = NWPathMonitor()
+        stateQueue.sync { hasSeenInitialPath = false }
         monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            if !self.hasSeenInitialPath {
+                self.hasSeenInitialPath = true
+                return
+            }
             guard path.status == .satisfied else { return }
-            self?.scheduleCoreRestart(reason: "network change", after: 1.5)
+            self.scheduleNetworkChanged(after: 1.0)
         }
         monitor.start(queue: stateQueue)
         stateQueue.sync { pathMonitor = monitor }
@@ -259,124 +269,119 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     private func stopPathMonitor() {
         stateQueue.sync {
-            restartWorkItem?.cancel()
-            restartWorkItem = nil
+            networkChangeWorkItem?.cancel()
+            networkChangeWorkItem = nil
             pathMonitor?.cancel()
             pathMonitor = nil
         }
     }
 
-    private func scheduleCoreRestart(reason: String, after delay: TimeInterval) {
-        stateQueue.async { [self] in
-            restartWorkItem?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.restartCoreLocked(reason: reason)
-            }
-            restartWorkItem = work
-            stateQueue.asyncAfter(deadline: .now() + delay, execute: work)
+    private func scheduleNetworkChanged(after delay: TimeInterval) {
+        networkChangeWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !self.paused else { return }
+            self.log.info("network path updated: notifying veil-core")
+            self.coreHandle?.networkChanged(dnsServers: self.session.dnsServers)
         }
+        networkChangeWorkItem = item
+        stateQueue.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    // MARK: - App messages
+    // MARK: - App <-> Extension IPC
 
     override func handleAppMessage(_ messageData: Data,
                                    completionHandler: ((Data?) -> Void)?) {
-        guard let request = TunnelRequest.decode(messageData) else {
-            completionHandler?(nil)
-            return
-        }
-
-        let completion = UncheckedSendable(completionHandler)
-        stateQueue.async { [self] in
-            var checkError: String?
+        let request = TunnelRequest.decode(messageData) ?? TunnelRequest(.status)
+        stateQueue.async { [weak self] in
+            guard let self else {
+                completionHandler?(nil)
+                return
+            }
             switch request.command {
             case .status:
                 break
             case .reload:
-                // Server switch: same tunnel, same descriptor, new outbound.
-                restartWorkItem?.cancel()
-                restartWorkItem = nil
-                let before = session
-                restartCoreLocked(reason: "config reload")
-                // A preset that now bypasses the LAN, or a new set of nodes,
-                // changes the routes. Re-applying keeps the same utun.
-                if !session.sameNetwork(as: before) {
-                    reapplyNetworkSettingsLocked()
+                self.reloadCoreLocked()
+            case .pause:
+                if !self.paused {
+                    self.paused = true
+                    self.stopCoreLocked()
                 }
+            case .resume:
+                if self.paused, self.tunFileDescriptor >= 0 {
+                    self.paused = false
+                    do {
+                        let configJSON = try TunnelConfigWriter.loadConfig()
+                        try self.startCoreLocked(configJSON: configJSON, truncateLog: false)
+                    } catch {
+                        self.lastError = error.localizedDescription
+                    }
+                }
+            case .setQuiet:
+                VeilCoreBridge.setQuiet(request.quiet)
             case .clearLog:
-                var error: NSError?
-                XrayPrepareLog(AppGroup.logURL.path, &error)
-            case .check:
-                var error: NSError?
-                if !XrayCheckConfig(request.config ?? "", &error) {
-                    checkError = error?.localizedDescription ?? "The core refused this configuration."
-                }
+                VeilCoreBridge.flushLog()
+                try? Data().write(to: AppGroup.logURL, options: .atomic)
+            case .resolveHost:
+                let ip = request.host.flatMap { self.coreHandle?.resolveHost($0) }
+                var status = self.buildStatusLocked(includeLog: false)
+                status.resolvedIP = ip
+                completionHandler?(status.encoded())
+                return
             }
-            Self.capLog()
-            var status = currentStatusLocked(includeLog: request.includeLog)
-            status.checkError = checkError
-            completion.value?(status.encoded())
+            let status = self.buildStatusLocked(includeLog: request.includeLog)
+            completionHandler?(status.encoded())
         }
     }
 
-    private func currentStatusLocked(includeLog: Bool) -> TunnelStatus {
-        TunnelStatus(running: XrayIsRunning(),
-                     coreVersion: XrayVersion(),
-                     serverName: session.serverName,
-                     uplinkBytes: XrayUplinkTotal(),
-                     downlinkBytes: XrayDownlinkTotal(),
-                     startedAt: startedAt,
-                     lastError: lastError,
-                     log: includeLog ? Self.logTail() : "",
-                     observation: Self.observation())
+    private func buildStatusLocked(includeLog: Bool) -> TunnelStatus {
+        if includeLog {
+            VeilCoreBridge.flushLog()
+        }
+        let stats = StatsReader.read()
+        var status = TunnelStatus()
+        status.running = (coreHandle?.isActive == true) && !paused
+        status.paused = paused
+        status.coreVersion = VeilCoreBridge.version()
+        status.serverName = session.serverName
+        status.uplinkBytes = Int64(stats.upBytes)
+        status.downlinkBytes = Int64(stats.downBytes)
+        status.startedAt = startedAt
+        status.lastError = lastError
+        status.stats = stats
+        if includeLog {
+            status.log = Self.readLogTail(url: AppGroup.logURL, maxBytes: 32 * 1024)
+        }
+        return status
     }
 
-    /// The observatory's probe results, decoded from the bridge's JSON.
-    private static func observation() -> [ObservedOutbound] {
-        let json = XrayObservation()
-        return (try? JSONDecoder().decode([ObservedOutbound].self, from: Data(json.utf8))) ?? []
-    }
-
-    /// Keeps the log from growing without bound at debug level. The core
-    /// appends, so truncating under it simply starts the file over.
-    private static func capLog(maxBytes: UInt64 = 4 << 20) {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: AppGroup.logURL.path)
-        guard let size = attributes?[.size] as? UInt64, size > maxBytes else { return }
-        var error: NSError?
-        XrayPrepareLog(AppGroup.logURL.path, &error)
-    }
-
-    /// Last few KB of the core log. Provider messages travel over XPC, so we
-    /// keep the payload small rather than shipping the whole file.
-    private static func logTail(maxBytes: Int = 16_000) -> String {
-        guard let handle = try? FileHandle(forReadingFrom: AppGroup.logURL) else { return "" }
+    private static func readLogTail(url: URL, maxBytes: Int) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
         let offset = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
         try? handle.seek(toOffset: offset)
-        let data = (try? handle.readToEnd()) ?? Data()
-        return String(decoding: data, as: UTF8.self)
+        let data = handle.readDataToEndOfFile()
+        var text = String(decoding: data, as: UTF8.self)
+        if offset > 0, let nl = text.firstIndex(of: "\n") {
+            text = String(text[text.index(after: nl)...])
+        }
+        return text
     }
 }
 
-/// Escape hatch for NetworkExtension's completion handlers: they are plain
-/// non-`@Sendable` closures, but Apple documents them as callable from any
-/// thread, so boxing them is the honest way to move them across a queue hop.
-private struct UncheckedSendable<Value>: @unchecked Sendable {
-    let value: Value
-    init(_ value: Value) { self.value = value }
-}
-
-enum TunnelError: LocalizedError {
+private enum TunnelError: LocalizedError {
     case noTunDescriptor
-    case coreStartFailed(String)
 
     var errorDescription: String? {
         switch self {
         case .noTunDescriptor:
-            return "Could not find the tunnel interface descriptor."
-        case .coreStartFailed(let message):
-            return "Xray failed to start: \(message)"
+            return "Could not locate the utun file descriptor."
         }
     }
+}
+
+private struct UncheckedSendable<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
 }

@@ -150,7 +150,7 @@ struct RowMenuSurface: UIViewRepresentable {
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                     configuration: UIContextMenuConfiguration,
                                     dismissalPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
-            preview(for: interaction)
+            nil
         }
 
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
@@ -172,8 +172,8 @@ struct RowMenuSurface: UIViewRepresentable {
             let cell = sequence(first: view, next: \.superview)
                 .first { $0 is UICollectionViewCell || $0 is UITableViewCell } ?? view
             let parameters = UIPreviewParameters()
-            parameters.backgroundColor = .secondarySystemGroupedBackground
-            parameters.visiblePath = UIBezierPath(roundedRect: cell.bounds, cornerRadius: 22)
+            parameters.backgroundColor = .clear
+            parameters.visiblePath = UIBezierPath(roundedRect: cell.bounds, cornerRadius: 12)
             return UITargetedPreview(view: cell, parameters: parameters)
         }
     }

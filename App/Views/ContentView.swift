@@ -12,6 +12,7 @@ struct ContentView: View {
     @Environment(Loc.self) private var loc
 
     @State private var showAddSheet = false
+    @State private var showSources = false
     @State private var showLog = false
     @State private var isRefreshing = false
     @State private var searchText = ""
@@ -29,6 +30,7 @@ struct ContentView: View {
     @State private var annotating: ProxyConfig?
     @State private var inspecting: ProxyConfig?
     @State private var groupDetail: ServerGroup?
+    @State private var diagnosticRequest: NodeDiagnosticSheet.Request?
 
     private var filter: ListFilter {
         var filter = ListFilter()
@@ -54,7 +56,15 @@ struct ContentView: View {
 
         NavigationStack {
             List {
-                Section { StatusCard().listRowInsets(EdgeInsets()) }
+                Section {
+                    StatusCard().listRowInsets(EdgeInsets())
+                }
+
+                if store.chainEntryServer != nil || store.server(withID: tunnel.activeServerID ?? store.selectedServerID)?.isYggdrasilAddress == true {
+                    Section {
+                        RouteChainCard()
+                    }
+                }
 
                 if store.subscriptions.isEmpty && store.settings.serverGroups.isEmpty {
                     Section { emptyState }
@@ -71,11 +81,13 @@ struct ContentView: View {
                                           qrServer: $qrServer,
                                           annotating: $annotating,
                                           inspecting: $inspecting,
-                                          groupDetail: $groupDetail)
+                                          groupDetail: $groupDetail,
+                                          diagnosticRequest: $diagnosticRequest)
                     }
                 }
             }
             .listStyle(.insetGrouped)
+            .veilListAppearance(store.settings.appearance)
             // The default gap between inset sections is sized for settings
             // screens; between a list's cards it reads as empty space.
             .listSectionSpacing(12)
@@ -94,6 +106,7 @@ struct ContentView: View {
             .refreshable { await SubscriptionService.refreshAll(store) }
             .toolbar { toolbarContent }
             .sheet(isPresented: $showAddSheet) { AddView() }
+            .sheet(isPresented: $showSources) { SourcesView(isSheet: true) }
             .sheet(isPresented: $showLog) { LogView() }
             .sheet(item: $qrServer) { QRDisplayView(server: $0) }
             .sheet(item: $annotating) { NodeAnnotationView(server: $0) }
@@ -102,6 +115,7 @@ struct ContentView: View {
                                isEditable: store.subscriptionContaining(serverID: server.id)?.isManual == true)
             }
             .sheet(item: $groupDetail) { GroupMembersView(group: $0) }
+            .sheet(item: $diagnosticRequest) { NodeDiagnosticSheet(request: $0) }
             // A filter whose chips are gone would narrow the list invisibly.
             .onChange(of: store.settings.listGrouping) { _, _ in store.save() }
             .onChange(of: store.settings.showHiddenNodes) { _, _ in store.save() }
@@ -132,6 +146,12 @@ struct ContentView: View {
                     .fontWeight(.semibold)
             } else {
                 Menu {
+                    Button {
+                        showSources = true
+                    } label: {
+                        Label(loc("Sources"), systemImage: "square.stack.3d.up")
+                    }
+
                     Button {
                         Task { await refreshAll() }
                     } label: {
@@ -361,6 +381,7 @@ struct ServerSectionView: View {
     @Binding var annotating: ProxyConfig?
     @Binding var inspecting: ProxyConfig?
     @Binding var groupDetail: ServerGroup?
+    @Binding var diagnosticRequest: NodeDiagnosticSheet.Request?
 
     private var subscription: Subscription? {
         guard let id = section.subscriptionID else { return nil }
@@ -478,12 +499,12 @@ struct ServerSectionView: View {
         return [main, end]
     }
 
-    /// The member a "fastest" group's probes put first.
+    /// The fastest measured member of a "fastest" group.
     private func favouredMember(_ group: ServerGroup?) -> String? {
         guard let group, group.kind == .urltest else { return nil }
-        let measured = store.members(of: group).compactMap { member -> (String, Int64)? in
-            guard let seen = tunnel.observed(member.id), seen.alive else { return nil }
-            return (store.annotation(for: member.id).nameOverride ?? member.name, seen.delay)
+        let measured = store.members(of: group).compactMap { member -> (String, Int)? in
+            guard let outer = pinger.latency(for: member.id), let ms = outer, ms > 0 else { return nil }
+            return (store.annotation(for: member.id).nameOverride ?? member.name, ms)
         }
         guard let best = measured.min(by: { $0.1 < $1.1 }) else { return nil }
         return "\(best.0) · \(best.1) ms"
@@ -548,7 +569,7 @@ struct ServerSectionView: View {
                             isManual: Bool, isActive: Bool) -> RowMenu {
         let main: [RowMenuItem] = [
             .button(tunnel.isConnected ? loc("Switch here") : loc("Connect"),
-                    systemImage: "bolt.fill", disabled: !server.xraySupported) {
+                    systemImage: "bolt.fill", disabled: !VeilCoreProfileBuilder.supports(server)) {
                 store.select(server.id)
                 Task { await tunnel.connect(to: server.id, store: store) }
             },
@@ -563,7 +584,20 @@ struct ServerSectionView: View {
             .button(loc("Show QR code"), systemImage: "qrcode") { qrServer = server }
         ]
 
+        let isChainEntry = store.settings.chainEntryServerID == server.id
         var advanced: [RowMenuItem] = [
+            .button(loc("Check exit country"), systemImage: "globe",
+                    disabled: !VeilCoreProfileBuilder.supports(server)) {
+                diagnosticRequest = .init(server: server, mode: .country)
+            },
+            .button(loc("Speed test"), systemImage: "gauge.with.dots.needle.67percent",
+                    disabled: !VeilCoreProfileBuilder.supports(server)) {
+                diagnosticRequest = .init(server: server, mode: .speed)
+            },
+            .button(isChainEntry ? loc("Remove from chain") : loc("Use as chain entry"),
+                    systemImage: isChainEntry ? "link.badge.minus" : "link") {
+                store.setChainEntry(isChainEntry ? nil : server.id)
+            },
             .button(loc("Rename and tag…"), systemImage: "tag") { annotating = server },
             .button(annotation.hidden ? loc("Unhide") : loc("Hide"),
                     systemImage: annotation.hidden ? "eye" : "eye.slash") {
@@ -658,12 +692,10 @@ struct StatusCard: View {
             }
 
             if tunnel.isConnected {
-                HStack(spacing: 20) {
+                HStack(spacing: 16) {
                     trafficLabel(icon: "arrow.up", bytes: tunnel.uplinkBytes)
                     trafficLabel(icon: "arrow.down", bytes: tunnel.downlinkBytes)
                     if let since = tunnel.connectedSince {
-                        // Drawn by the system from the start time; nothing in
-                        // the app ticks to keep it current.
                         Label {
                             Text(since, style: .timer)
                         } icon: {
@@ -673,6 +705,16 @@ struct StatusCard: View {
                         .foregroundStyle(.secondary)
                     }
                 }
+                Button {
+                    Task { await tunnel.togglePause() }
+                } label: {
+                    Label(tunnel.isPaused ? loc("Resume") : loc("Pause"),
+                          systemImage: tunnel.isPaused ? "play.fill" : "pause.fill")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(tunnel.isPaused ? .orange : .secondary)
             }
 
             if tunnel.hasUnappliedChanges(store: store) {
@@ -695,21 +737,22 @@ struct StatusCard: View {
         .padding(.vertical, 16)
     }
 
-    /// The shield *is* the connect control — hold it to toggle the tunnel.
-    /// A deliberate press beats a button you can hit by accident, since
-    /// dropping the VPN mid-session is disruptive.
+    /// The shield *is* the connect control — either hold-to-toggle or instant
+    /// tap depending on `store.settings.requireHoldToConnect`.
     private var shieldControl: some View {
-        ZStack {
+        let requiresHold = store.settings.requireHoldToConnect
+        return ZStack {
             Circle()
                 .fill(statusColor.opacity(0.16))
                 .frame(width: 104, height: 104)
 
-            // Fills while held; completing the ring is what fires the action.
-            Circle()
-                .trim(from: 0, to: holdProgress)
-                .stroke(statusColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .frame(width: 104, height: 104)
+            if requiresHold {
+                Circle()
+                    .trim(from: 0, to: holdProgress)
+                    .stroke(statusColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 104, height: 104)
+            }
 
             Image(systemName: tunnel.isConnected ? "shield.lefthalf.filled" : "shield.slash")
                 .font(.system(size: 40, weight: .medium))
@@ -719,10 +762,15 @@ struct StatusCard: View {
         .scaleEffect(isHolding ? 0.93 : 1)
         .animation(.easeOut(duration: 0.15), value: isHolding)
         .contentShape(Circle())
+        .onTapGesture {
+            guard !requiresHold else { return }
+            toggle()
+        }
         .onLongPressGesture(minimumDuration: Self.holdDuration) {
+            guard requiresHold else { return }
             toggle()
         } onPressingChanged: { pressing in
-            guard canToggle else { return }
+            guard requiresHold, canToggle else { return }
             isHolding = pressing
             withAnimation(.linear(duration: pressing ? Self.holdDuration : 0.2)) {
                 holdProgress = pressing ? 1 : 0
@@ -745,11 +793,15 @@ struct StatusCard: View {
 
     private var holdHint: String {
         if !canToggle && !tunnel.isConnected { return " " }
-        return tunnel.isConnected ? loc("Hold to disconnect") : loc("Hold to connect")
+        if store.settings.requireHoldToConnect {
+            return tunnel.isConnected ? loc("Hold to disconnect") : loc("Hold to connect")
+        }
+        return tunnel.isConnected ? loc("Tap to disconnect") : loc("Tap to connect")
     }
 
     private func toggle() {
         guard canToggle else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         withAnimation(.easeOut(duration: 0.2)) { holdProgress = 0 }
         isHolding = false
         if tunnel.isConnected {
@@ -769,7 +821,7 @@ struct StatusCard: View {
         switch tunnel.state {
         case .disconnected: return loc("Disconnected")
         case .connecting:   return loc("Connecting…")
-        case .connected:    return loc("Connected")
+        case .connected:    return tunnel.isPaused ? loc("Paused") : loc("Connected")
         case .failed:       return loc("Failed")
         }
     }

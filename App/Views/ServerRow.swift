@@ -38,7 +38,7 @@ struct ServerRow: View {
                     }
                     Text(server.name)
                         .lineLimit(1)
-                        .foregroundStyle(server.xraySupported && !annotation.hidden
+                        .foregroundStyle(VeilCoreProfileBuilder.supports(server) && !annotation.hidden
                                          ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 }
                 HStack(spacing: 6) {
@@ -49,10 +49,6 @@ struct ServerRow: View {
                         Text(server.proto.rawValue.uppercased())
                         if server.isBalancer {
                             Text(verbatim: "×\((server.alternates?.count ?? 0) + 1)")
-                        }
-                        if !server.xraySupported {
-                            Text(loc("needs sing-box"))
-                                .foregroundStyle(.orange)
                         }
                     }
                     if let via {

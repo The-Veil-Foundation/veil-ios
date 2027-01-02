@@ -2,14 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!--
-	  The app has no .lproj bundles — translations live in a code table
-	  (Core/LocalizationTable.swift) so the SPM-based macOS build can share
-	  them. Declaring the languages here is still needed: without it iOS
-	  treats the app as English-only and hands back English for every string
-	  the system draws itself (share sheet, photo picker, keyboard, paste),
-	  which is what makes a screen look half-translated.
-	-->
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>
@@ -24,6 +16,35 @@
 		<string>ja</string>
 		<string>id</string>
 		<string>tr</string>
+	</array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 The Veil Foundation</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>dev.local.veil.links</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>veil</string>
+				<string>vless</string>
+				<string>vmess</string>
+				<string>trojan</string>
+				<string>ss</string>
+				<string>hysteria2</string>
+				<string>hy2</string>
+				<string>tuic</string>
+				<string>anytls</string>
+				<string>wireguard</string>
+				<string>wg</string>
+				<string>happ</string>
+				<string>incy</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>

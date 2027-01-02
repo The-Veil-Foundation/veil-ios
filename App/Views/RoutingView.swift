@@ -98,6 +98,30 @@ struct RoutingView: View {
                     }
                 }
 
+                Section(loc("Relay & Overlay")) {
+                    Picker(loc("Server chain entry"), selection: $store.settings.chainEntryServerID) {
+                        Text(loc("None")).tag(UUID?.none)
+                        ForEach(store.allServers.filter(VeilCoreProfileBuilder.supports)) { server in
+                            Text(server.name).tag(Optional(server.id))
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
+                    .onChange(of: store.settings.chainEntryServerID) { _, _ in store.save() }
+
+                    NavigationLink {
+                        YggdrasilView()
+                    } label: {
+                        row("Yggdrasil", icon: "network",
+                            value: store.settings.yggdrasil.isConfigured ? loc("On") : loc("Off"))
+                    }
+
+                    NavigationLink {
+                        CoreRoutingInspectView()
+                    } label: {
+                        Label(loc("Inspect core routing"), systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                    }
+                }
+
                 if store.routingNeedsGeoAssets && !geo.hasAssets {
                     Section {
                         Label(loc("This preset needs the rule database. Download it to use geosite/geoip rules."),
@@ -109,6 +133,7 @@ struct RoutingView: View {
                     }
                 }
             }
+            .veilListAppearance(store.settings.appearance)
             .navigationTitle(loc("Routing"))
             .navigationBarTitleDisplayMode(.inline)
         }

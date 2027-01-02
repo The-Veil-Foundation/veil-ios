@@ -1,27 +1,74 @@
 import SwiftUI
 
-/// Tail of the Xray log. The core runs in the extension, so the log is a file
-/// in the shared container that the provider ships back a chunk at a time —
-/// and only while this screen is open.
+/// Multi-source live log viewer (`All / Tunnel / App / Checks`) with ANSI stripping,
+/// automatic secret redaction, severity filtering (`All / Debug / Info / Warning / Error`),
+/// and offline `core.log` disk reading (full parity with Veil Android & macOS).
 struct LogView: View {
     @Environment(TunnelController.self) private var tunnel
     @Environment(Loc.self) private var loc
     @Environment(\.dismiss) private var dismiss
 
+    enum Source: String, CaseIterable, Identifiable {
+        case all, tunnel, app, checks
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .all: return "All"
+            case .tunnel: return "Tunnel"
+            case .app: return "App"
+            case .checks: return "Checks"
+            }
+        }
+    }
+
+    @State private var source: Source = .all
     @State private var query = ""
-    /// Severity floor. `.none` keeps every line.
     @State private var minimum: LogLevel = .none
     @State private var follow = true
+    @State private var redactSecrets = true
+    @State private var diskCoreLog = ""
+    @State private var tick = 0
+
+    private var effectiveTunnelLog: String {
+        tunnel.isConnected && !tunnel.logs.isEmpty ? tunnel.logs : diskCoreLog
+    }
+
+    private var rawCombined: String {
+        _ = tick
+        switch source {
+        case .tunnel:
+            return effectiveTunnelLog
+        case .app:
+            return AppEventLog.shared.appText
+        case .checks:
+            return AppEventLog.shared.checksText
+        case .all:
+            let parts = [effectiveTunnelLog, AppEventLog.shared.appText, AppEventLog.shared.checksText]
+                .filter { !$0.isEmpty }
+            return parts.joined(separator: "\n")
+        }
+    }
 
     private var shown: String {
-        LogFilter.apply(tunnel.logs, query: query, minimum: minimum)
+        let cleaned = AppEventLog.stripANSI(rawCombined)
+        let filtered = LogFilter.apply(cleaned, query: query, minimum: minimum)
+        return redactSecrets ? Redaction.text(filtered) : filtered
     }
 
     var body: some View {
         let text = shown
         NavigationStack {
             VStack(spacing: 0) {
-                filterBar(shownCount: count(text), total: count(tunnel.logs))
+                Picker(loc("Source"), selection: $source) {
+                    ForEach(Source.allCases) { s in
+                        Text(loc(s.title)).tag(s)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+
+                filterBar(shownCount: count(text), total: count(rawCombined))
                 Divider()
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -33,7 +80,7 @@ struct LogView: View {
                             .padding(12)
                         Color.clear.frame(height: 1).id("bottom")
                     }
-                    .onChange(of: tunnel.logs) { _, _ in
+                    .onChange(of: text) { _, _ in
                         guard follow else { return }
                         proxy.scrollTo("bottom", anchor: .bottom)
                     }
@@ -48,7 +95,6 @@ struct LogView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        // Copy takes what is shown, not everything the core wrote.
                         UIPasteboard.general.string = text
                     } label: {
                         Image(systemName: "doc.on.doc")
@@ -62,30 +108,54 @@ struct LogView: View {
                     .disabled(text.isEmpty)
 
                     Button {
-                        tunnel.clearLogs()
+                        clearSelectedSource()
                     } label: {
                         Image(systemName: "trash")
                     }
                     .accessibilityLabel(loc("Clear"))
-                    .disabled(tunnel.logs.isEmpty)
+                    .disabled(rawCombined.isEmpty)
                 }
             }
             .task {
                 tunnel.wantsLog = true
-                // Keep the tail fresh while this screen is open even when the
-                // status poll is not running.
+                diskCoreLog = AppEventLog.readCoreLogTail()
                 while !Task.isCancelled {
-                    await tunnel.refreshStatus()
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if tunnel.isConnected {
+                        await tunnel.refreshStatus()
+                    } else {
+                        diskCoreLog = AppEventLog.readCoreLogTail()
+                    }
+                    tick &+= 1
+                    try? await Task.sleep(nanoseconds: 500_000_000)
                 }
             }
             .onDisappear { tunnel.wantsLog = false }
         }
     }
 
+    private func clearSelectedSource() {
+        switch source {
+        case .tunnel:
+            tunnel.clearLogs()
+            diskCoreLog = ""
+            try? Data().write(to: AppGroup.logURL, options: .atomic)
+        case .app:
+            AppEventLog.shared.clearApp()
+        case .checks:
+            AppEventLog.shared.clearChecks()
+        case .all:
+            tunnel.clearLogs()
+            diskCoreLog = ""
+            try? Data().write(to: AppGroup.logURL, options: .atomic)
+            AppEventLog.shared.clearApp()
+            AppEventLog.shared.clearChecks()
+        }
+        tick &+= 1
+    }
+
     private var placeholder: String {
-        if !tunnel.isConnected { return loc("The log is written while the tunnel is up.") }
-        return tunnel.logs.isEmpty ? loc("No logs yet.") : loc("Nothing matches the filter.")
+        if rawCombined.isEmpty { return loc("No logs yet.") }
+        return loc("Nothing matches the filter.")
     }
 
     private func filterBar(shownCount: Int, total: Int) -> some View {
@@ -102,11 +172,13 @@ struct LogView: View {
             Menu {
                 Picker(loc("Severity"), selection: $minimum) {
                     Text(loc("All")).tag(LogLevel.none)
+                    Text(loc("Debug")).tag(LogLevel.debug)
                     Text(loc("Info")).tag(LogLevel.info)
                     Text(loc("Warning")).tag(LogLevel.warning)
                     Text(loc("Error")).tag(LogLevel.error)
                 }
                 Toggle(loc("Follow"), isOn: $follow)
+                Toggle(loc("Redact secrets"), isOn: $redactSecrets)
             } label: {
                 Image(systemName: minimum == .none
                       ? "line.3.horizontal.decrease.circle"

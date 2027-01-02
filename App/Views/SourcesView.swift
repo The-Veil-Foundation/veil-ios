@@ -10,6 +10,9 @@ struct SourcesView: View {
     @Environment(ServerStore.self) private var store
     @Environment(TunnelController.self) private var tunnel
     @Environment(Loc.self) private var loc
+    @Environment(\.dismiss) private var dismiss
+
+    var isSheet: Bool = false
 
     @State private var showAdd = false
     @State private var isArranging = false
@@ -54,15 +57,24 @@ struct SourcesView: View {
                 .onMove { from, to in store.moveSubscriptions(fromOffsets: from, toOffset: to) }
             }
             .environment(\.editMode, .constant(isArranging ? .active : .inactive))
+            .veilListAppearance(store.settings.appearance)
             .navigationTitle(loc("Sources"))
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await SubscriptionService.refreshAll(store) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { showAdd = true } label: { Image(systemName: "plus") }
-                        .accessibilityLabel(loc("Add"))
+                    if isSheet {
+                        Button(loc("Done")) { dismiss() }
+                    } else {
+                        Button { showAdd = true } label: { Image(systemName: "plus") }
+                            .accessibilityLabel(loc("Add"))
+                    }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if isSheet {
+                        Button { showAdd = true } label: { Image(systemName: "plus") }
+                            .accessibilityLabel(loc("Add"))
+                    }
                     Button(isArranging ? loc("Done") : loc("Arrange")) {
                         withAnimation { isArranging.toggle() }
                     }
@@ -277,7 +289,7 @@ struct SourceDetailView: View {
         HStack(spacing: 8) {
             Text(server.proto.rawValue.uppercased())
                 .font(.caption2.monospaced())
-                .foregroundStyle(server.xraySupported ? Color.secondary : Color.orange)
+                .foregroundStyle(VeilCoreProfileBuilder.supports(server) ? Color.secondary : Color.orange)
                 .frame(width: 70, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(store.annotation(for: server.id).nameOverride ?? server.name)

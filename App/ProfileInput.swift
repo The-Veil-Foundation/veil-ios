@@ -1,46 +1,81 @@
 import Foundation
 
-/// Turns what the store knows into what the tunnel runs.
+/// Turns what the store knows into what Veil Core runs on iOS.
 extension ServerStore {
 
-    /// The Xray profile for connecting to `activeID` — a server or a group.
-    func xrayProfile(activeID: UUID?) -> XrayProfile {
-        var profile = XrayProfile()
-        profile.servers = allServers
-        profile.groups = OutboundGraph.allGroups(own: settings.serverGroups,
-                                                 declared: declaredGroups)
-        profile.activeID = activeID
-        profile.rules = settings.effectiveRoutingRules
-        profile.dns = settings.dns
-        profile.inbound = .tun(name: "utun9", mtu: settings.tunnelMTU)
-        profile.logLevel = settings.logLevel.rawValue
-        profile.logFile = AppGroup.logURL.path
-        profile.stats = true
-        profile.ipv6 = settings.ipv6Enabled
-        profile.hasGeoAssets = GeoAssetManager.shared.hasAssets
-        return profile
+    /// Resolves `activeID` (a server or a group) into the concrete `ProxyConfig`
+    /// that `VeilCoreProfileBuilder` will build as the primary outbound.
+    func resolvedActiveServer(for activeID: UUID?) -> ProxyConfig? {
+        guard let activeID else { return nil }
+        if let server = server(withID: activeID) {
+            return server
+        }
+        if let group = group(withID: activeID) {
+            let groupMembers = members(of: group).filter(VeilCoreProfileBuilder.supports)
+            if group.kind == .selector {
+                return groupMembers.first { $0.id == group.selectedID } ?? groupMembers.first
+            }
+            // URLTest group -> build a synthetic balancer server wrapping its members.
+            guard let first = groupMembers.first else { return nil }
+            var synthetic = first
+            synthetic.id = group.id
+            synthetic.name = group.name
+            if groupMembers.count > 1 {
+                synthetic.alternates = Array(groupMembers.dropFirst())
+            }
+            return synthetic
+        }
+        return nil
     }
 
-    /// The sidecar the extension reads beside the config.
+    /// Builds the Veil Core profile JSON for `activeID`.
+    func mobileProfileJSON(activeID: UUID?) throws -> String {
+        guard let active = resolvedActiveServer(for: activeID) else {
+            throw VeilCoreBridge.CoreError(message: "No server selected.")
+        }
+        return try VeilCoreProfileBuilder.mobileProfileJSON(
+            active: active,
+            allServers: allServers,
+            settings: settings
+        )
+    }
+
+    /// Builds the `options` JSON string for `rv_start` / `rv_reconfigure`.
+    func mobileOptionsJSON() -> String {
+        let opts = VeilCoreProfileBuilder.mobileOptions(
+            settings: settings,
+            statsPath: AppGroup.statsURL.path,
+            logDir: AppGroup.logsDirectory.path,
+            fakeDnsPath: AppGroup.fakeDnsURL.path
+        )
+        guard let data = try? JSONSerialization.data(withJSONObject: opts, options: [.sortedKeys]) else {
+            return "{}"
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The sidecar the extension reads beside `veil-config.json`.
     func tunnelSession(for activeID: UUID?) -> TunnelSession {
         var session = TunnelSession()
-        let picked = server(withID: activeID)
-        session.serverName = picked?.name ?? ""
+        let picked = resolvedActiveServer(for: activeID)
+        session.serverID = activeID
+        session.serverName = picked?.name ?? group(withID: activeID)?.name ?? ""
         session.serverAddress = picked?.address ?? "127.0.0.1"
+        session.profileRemarks = picked?.id.uuidString ?? ""
         session.mtu = settings.tunnelMTU
         session.ipv6Enabled = settings.ipv6Enabled
         session.dnsServers = settings.effectiveDNSServers
-        session.maxMemoryMB = 48
         session.excludedAddresses = Self.literalAddresses(of: allServers)
         if settings.routingPreset.bypassesLAN {
-            // Loopback never leaves the device, so there is nothing to exclude.
             session.excludedRanges = RoutingPreset.privateCIDRs
                 .filter { !$0.hasPrefix("127.") && $0 != "::1/128" }
         }
+        session.optionsJSON = mobileOptionsJSON()
+        session.isEnglish = (settings.language != .ru)
         return session
     }
 
-    /// Whether anything that will be built names the geo databases.
+    /// Whether anything in routing/DNS names `geosite:` or `geoip:`.
     var routingNeedsGeoAssets: Bool {
         let rules = settings.customRules + settings.routingPreset.builtInRules(blockAds: settings.blockAds)
         let dnsDomains = settings.dns.rules.flatMap(\.domains)
@@ -50,9 +85,6 @@ extension ServerStore {
         } || dnsDomains.contains { $0.lowercased().hasPrefix("geosite:") }
     }
 
-    /// The servers' own addresses, where they are literal IPs. Hostnames are
-    /// left alone: resolving them here would cost a lookup per node on every
-    /// connect, and the probe for a hostname node is no worse off than before.
     static func literalAddresses(of servers: [ProxyConfig], limit: Int = 256) -> [String] {
         var seen = Set<String>()
         var result: [String] = []
@@ -71,37 +103,33 @@ extension ServerStore {
 
 extension ServerStore {
 
-    /// The group with this id, the user's or a panel's.
     func group(withID id: UUID?) -> ServerGroup? {
         guard let id else { return nil }
         return allGroups.first { $0.id == id }
     }
 
-    /// Whether the group belongs to the user, rather than to a panel that
-    /// would bring it straight back on the next refresh.
     func isOwnGroup(_ id: UUID) -> Bool {
         settings.serverGroups.contains { $0.id == id }
     }
 
-    /// A group's members, in its own order, as servers.
     func members(of group: ServerGroup) -> [ProxyConfig] {
         let servers = allServers
         return group.memberIDs.compactMap { id in servers.first { $0.id == id } }
     }
 
-    /// Whether picking this id gives Xray something to dial.
+    /// All Veil protocols are natively supported by `veil-core`.
     func canRun(_ id: UUID?) -> Bool {
         guard let id else { return false }
         if let group = group(withID: id) {
-            return members(of: group).contains(where: \.xraySupported)
+            return members(of: group).contains(where: VeilCoreProfileBuilder.supports)
         }
-        return server(withID: id)?.xraySupported ?? false
+        guard let server = server(withID: id) else { return false }
+        return VeilCoreProfileBuilder.supports(server)
     }
 }
 
 extension ServerStore {
 
-    /// Points a manual group at one of its members, wherever the group lives.
     func setSelectedMember(_ memberID: UUID?, groupID: UUID) {
         if let index = settings.serverGroups.firstIndex(where: { $0.id == groupID }) {
             settings.serverGroups[index].selectedID = memberID
